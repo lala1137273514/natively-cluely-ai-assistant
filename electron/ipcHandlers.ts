@@ -15454,7 +15454,10 @@ export function initializeIpcHandlers(appState: AppState): void {
         | 'nvidia_nim'
         | 'natively'
         | 'local-whisper'
-        | 'apple-speech',
+        | 'apple-speech'
+        | 'gemini'
+        | 'funasr'
+        | 'funasr-rt',
     ) => {
       try {
         const { CredentialsManager } = require('./services/CredentialsManager');
@@ -15830,7 +15833,8 @@ export function initializeIpcHandlers(appState: AppState): void {
     'test-stt-connection',
     async (
       _,
-      provider: 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'qwen' | 'nvidia_nim',
+      provider: 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'qwen' | 'nvidia_nim' | 'funasr'
+        | 'funasr-rt',
       apiKey: string,
       region?: string,
     ) => {
@@ -15854,7 +15858,119 @@ export function initializeIpcHandlers(appState: AppState): void {
           return { success: false, error: 'Invalid region' };
         }
 
-        if (provider === 'nvidia_nim') {
+        if (provider === 'funasr-rt') {
+          // FunASR realtime speaks DashScope's duplex protocol: run-task, then
+          // task-started means the model accepted the job. An unentitled
+          // account answers task-failed with Model.AccessDenied — which is
+          // exactly the verdict the user needs to see.
+          const WebSocket = require('ws');
+          return await new Promise<{ success: boolean; error?: string }>((resolve) => {
+            let settled = false;
+            let startedTaskId = '';
+            let startedAt = 0;
+            const done = (r: { success: boolean; error?: string }) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              if (verdictTimer) clearTimeout(verdictTimer);
+              try { ws.close(); } catch { /* already closing */ }
+              resolve(r);
+            };
+            const ws = new WebSocket('wss://dashscope.aliyuncs.com/api-ws/v1/inference', {
+              headers: { Authorization: `bearer ${apiKey}` },
+              handshakeTimeout: 10000,
+            });
+            // `task-started` is NOT the verdict: an account without the
+            // fun-asr-realtime entitlement gets task-started and then
+            // task-failed/Model.AccessDenied ~200 ms later (measured). Hold the
+            // success for a moment so the refusal can land.
+            let verdictTimer: NodeJS.Timeout | null = null;
+            const timer = setTimeout(() => done({ success: false, error: 'FunASR realtime connection timed out' }), 12000);
+            ws.on('open', () => {
+              ws.send(JSON.stringify({
+                header: { action: 'run-task', task_id: `probe_${Date.now().toString(36)}`, streaming: 'duplex' },
+                payload: {
+                  task_group: 'audio', task: 'asr', function: 'recognition',
+                  model: 'fun-asr-realtime',
+                  parameters: { format: 'pcm', sample_rate: 16000 },
+                  input: {},
+                },
+              }));
+            });
+            ws.on('message', (raw: any) => {
+              let msg: any;
+              try { msg = JSON.parse(raw.toString()); } catch { return; }
+              const event = msg?.header?.event;
+              if (event === 'task-started') {
+                startedAt = Date.now();
+                startedTaskId = String(msg?.header?.task_id || '');
+                if (!verdictTimer) {
+                  verdictTimer = setTimeout(() => {
+                    try {
+                      ws.send(JSON.stringify({
+                        header: { action: 'finish-task', task_id: startedTaskId, streaming: 'duplex' },
+                        payload: { input: {} },
+                      }));
+                    } catch { /* ignore */ }
+                    done({ success: true });
+                  }, 900);
+                }
+              } else if (event === 'task-failed') {
+                const code = String(msg?.header?.error_code || '');
+                const message = String(msg?.header?.error_message || 'FunASR rejected the task');
+                done({ success: false, error: code ? `${code}: ${message}` : message });
+              }
+            });
+            ws.on('error', (err: any) => done({ success: false, error: err?.message || 'FunASR realtime socket error' }));
+            ws.on('close', () => {
+              // A close before `task-started` (or shortly after) is a refusal too.
+              if (!startedAt || Date.now() - startedAt < 900) {
+                done({ success: false, error: 'FunASR realtime closed before the task was accepted' });
+              }
+            });
+          });
+        } else if (provider === 'funasr') {
+          // FunASR is HTTP (batch), so a socket probe cannot test it. Send a
+          // 0.1 s silent WAV: a key without the model entitlement answers
+          // 403 Model.AccessDenied before any audio is decoded, an entitled one
+          // answers 200 with an empty transcript.
+          const axios = require('axios');
+          const pcmLen = 3200;
+          const probe = Buffer.alloc(44 + pcmLen);
+          probe.write('RIFF', 0); probe.writeUInt32LE(36 + pcmLen, 4);
+          probe.write('WAVEfmt ', 8); probe.writeUInt32LE(16, 16);
+          probe.writeUInt16LE(1, 20); probe.writeUInt16LE(1, 22);
+          probe.writeUInt32LE(16000, 24); probe.writeUInt32LE(32000, 28);
+          probe.writeUInt16LE(2, 32); probe.writeUInt16LE(16, 34);
+          probe.write('data', 36); probe.writeUInt32LE(pcmLen, 40);
+          try {
+            const res = await axios.post(
+              'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation',
+              {
+                model: 'fun-asr-flash-2026-06-15',
+                input: { messages: [{ role: 'user', content: [{ audio: `data:audio/wav;base64,${probe.toString('base64')}` }] }] },
+                parameters: { format: 'wav' },
+              },
+              { headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' }, timeout: 20000 },
+            );
+            return res.status === 200 ? { success: true } : { success: false, error: `HTTP ${res.status}` };
+          } catch (err: any) {
+            const status = err?.response?.status;
+            const data = err?.response?.data;
+            const code = String(data?.error?.code || data?.code || '');
+            const message = String(data?.error?.message || data?.message || err?.message || '');
+            // FunASR answers 400 for a clip with no speech in it (the probe is
+            // silence), which is still proof that the request reached the model
+            // with a working key. Only an auth/entitlement verdict is a failure.
+            if (
+              typeof status === 'number' && status >= 400 && status < 500
+              && !/accessdenied|invalidapikey|invalid_api_key|arrearage|unpurchased|unauthor|forbidden/i.test(code + ' ' + message)
+            ) {
+              return { success: true };
+            }
+            return { success: false, error: message || 'FunASR probe failed' };
+          }
+        } else if (provider === 'nvidia_nim') {
           // Extracted so the settle-on-any-terminal-event logic is unit-testable
           // (scripts/dev/riva-probe-check.cjs) instead of buried in this handler.
           const { probeNvidiaNimStt } = require('./audio/nvidiaNimSttProbe');
@@ -21309,7 +21425,12 @@ export function initializeIpcHandlers(appState: AppState): void {
 
   safeHandle('modes:create', async (_, params: { name: string; templateType: string }) => {
     try {
-      if (!isProOrTrialActive()) return proRefusal();
+      // Align with modes:update / modes:set-active: a custom mode built on the
+      // 'general' template is free (modeNeedsPro only charges non-general
+      // templates). The blanket Pro check here was wider than the rest of the
+      // modes API, which made the source-available build unable to create even
+      // a free custom mode. Non-general templates still require Pro/trial.
+      if (params.templateType !== 'general' && !isProOrTrialActive()) return proRefusal();
       const { ModesManager } = require('./services/ModesManager');
       const mode = ModesManager.getInstance().createMode({
         name: params.name,
@@ -21587,9 +21708,13 @@ export function initializeIpcHandlers(appState: AppState): void {
 
   safeHandle('modes:delete', async (_, id: string) => {
     try {
-      if (!isProOrTrialActive()) return proRefusal();
+      // Deleting a free ('general'-template) custom mode is free, matching the
+      // create/update/set-active gates. Only Pro-template modes require Pro.
       const { ModesManager } = require('./services/ModesManager');
-      ModesManager.getInstance().deleteMode(id);
+      const mgr = ModesManager.getInstance();
+      const target = mgr.getModes().find((m: any) => m.id === id);
+      if (target && target.templateType !== 'general' && !isProOrTrialActive()) return proRefusal();
+      mgr.deleteMode(id);
       return { success: true };
     } catch (e: any) {
       console.error('[IPC] modes:delete error:', e);
@@ -21763,7 +21888,7 @@ export function initializeIpcHandlers(appState: AppState): void {
     }
   });
 
-  safeHandle('modes:upload-reference-file', async (_, modeId: string) => {
+  safeHandle('modes:upload-reference-file', async (_, modeId: string, providedPath?: string) => {
     // Bug fix 2026-07-28 (code review): the .doc friendly-message check
     // below used to read the thrown error's own path field, but the Error
     // thrown by SafeDocumentTextExtractor's extension whitelist never sets
@@ -21772,18 +21897,27 @@ export function initializeIpcHandlers(appState: AppState): void {
     // profile:upload-resume already uses correctly.
     let selectedPath: string | undefined;
     try {
-      if (!isProOrTrialActive()) return proRefusal();
-      const result: any = await dialog.showOpenDialog({
-        properties: ['openFile'],
-        filters: [
-          // One source of truth with the extractor: a hand-copied list here
-          // refused every source/config file the extractor accepts (2026-09-10).
-          { name: 'Text, Documents & Code', extensions: [...SAFE_DOCUMENT_EXTENSIONS].map(extension => extension.slice(1)) },
-          { name: 'All Files', extensions: ['*'] },
-        ],
-      });
-      if (result.canceled || !result.filePaths?.[0]) return { success: false, cancelled: true };
-      selectedPath = result.filePaths[0];
+      // A reference file attached to a free ('general'-template) custom mode is
+      // free, matching the create/update/set-active gates. Pro templates still
+      // require Pro/trial. `providedPath` is an optional main-side handoff for
+      // local files; omitting it preserves the normal native file picker.
+      const { ModesManager } = require('./services/ModesManager');
+      const targetMode = ModesManager.getInstance().getModes().find((m: any) => m.id === modeId);
+      if (targetMode && targetMode.templateType !== 'general' && !isProOrTrialActive()) return proRefusal();
+      selectedPath = typeof providedPath === 'string' && providedPath.trim() ? providedPath.trim() : undefined;
+      if (!selectedPath) {
+        const result: any = await dialog.showOpenDialog({
+          properties: ['openFile'],
+          filters: [
+            // One source of truth with the extractor: a hand-copied list here
+            // refused every source/config file the extractor accepts (2026-09-10).
+            { name: 'Text, Documents & Code', extensions: [...SAFE_DOCUMENT_EXTENSIONS].map(extension => extension.slice(1)) },
+            { name: 'All Files', extensions: ['*'] },
+          ],
+        });
+        if (result.canceled || !result.filePaths?.[0]) return { success: false, cancelled: true };
+        selectedPath = result.filePaths[0];
+      }
       const { ingestModeReferenceFile } = require('./services/ModeReferenceFileIngestion') as typeof import('./services/ModeReferenceFileIngestion');
       const file = await ingestModeReferenceFile({
         modeId,

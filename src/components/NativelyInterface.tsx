@@ -1545,6 +1545,9 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
   // sharing (premium/electron/autoAnswer/autoAnswerAccess.ts). Main sends
   // this once at meeting start; the close holds for the meeting.
   const [autoAnswerAccessNotice, setAutoAnswerAccessNotice] = useState(false);
+  // Local Auto Answer lifecycle. Drives a small status chip so the user knows
+  // whether to wait for the automatic answer or take over manually.
+  const [autoAnswerUiState, setAutoAnswerUiState] = useState<'idle' | 'pending' | 'judging' | 'generating' | 'ready' | 'skipped' | 'error'>('idle');
   // Without Pro a Pro mode was switched off, or the trial's end deleted the
   // résumé (main: services/proStandDownNotice.ts). Sent when it happens and at
   // every meeting start until closed; main forgets it once Pro is back.
@@ -5818,6 +5821,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
       setSttInterviewerStatus('awaiting-audio');
       setSttUserError('');
       setSttInterviewerError('');
+      setAutoAnswerUiState('idle');
       // Closed banners and once-per-meeting notices are per meeting (2026-11-09),
       // and so is the "retried without the browser border" note: it described
       // a screenshot of the meeting that just ended.
@@ -5876,7 +5880,19 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
     });
   }, []);
 
-  // ── PERF: streaming-token rAF coalescing ─────────────────────────────────
+  useEffect(() => {
+    return window.electronAPI.onAutoAnswerStateChanged?.((data) => {
+      setAutoAnswerUiState(data.state);
+    });
+  }, []);
+
+  // Terminal states are informative, not permanent banners. Give the user time
+  // to read them, then get out of the way of the next question.
+  useEffect(() => {
+    if (autoAnswerUiState !== 'ready' && autoAnswerUiState !== 'skipped' && autoAnswerUiState !== 'error') return;
+    const timer = setTimeout(() => setAutoAnswerUiState('idle'), autoAnswerUiState === 'ready' ? 2200 : 4000);
+    return () => clearTimeout(timer);
+  }, [autoAnswerUiState]);
   // Token streams (LLM answers) used to call setMessages PER TOKEN. Groq
   // emits ~200–400 tok/s, so a 400-token answer triggered 400 React renders
   // — each one cloning the messages array and re-rendering every prior row.
@@ -11858,7 +11874,19 @@ Provide only the answer, nothing else.`;
       }
     } catch (_) {}
   };
-  const hasStatusPill = shouldShowSttSummaryPill || !!pageContext || meetingMute.muted;
+  const autoAnswerChip = (() => {
+    if (autoAnswerUiState === 'idle') return null;
+    const map = {
+      pending: { label: '检测到问题…', tone: 'warn' as const, busy: true, title: 'Auto Answer 正在确认这段语音是否完整。' },
+      judging: { label: 'Judge 判断中…', tone: 'warn' as const, busy: true, title: '正在判断是否需要自动回答，请稍等；也可以随时手动提问。' },
+      generating: { label: '生成答案中…', tone: 'warn' as const, busy: true, title: '判断已通过，正在生成答案。' },
+      ready: { label: '已生成答案', tone: 'ok' as const, busy: false, title: '自动回答已完成。' },
+      skipped: { label: '未自动回答 · 可手动', tone: 'warn' as const, busy: false, title: '这次没有自动生成答案，你可以手动点击 What to Answer。' },
+      error: { label: '自动回答失败 · 可手动', tone: 'error' as const, busy: false, title: '自动回答失败，请改用手动提问。' },
+    } as const;
+    return map[autoAnswerUiState];
+  })();
+  const hasStatusPill = shouldShowSttSummaryPill || !!pageContext || meetingMute.muted || !!autoAnswerChip;
   const statusPillBaseClass = `flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-medium shadow-sm backdrop-blur-xl ${isLightTheme ? 'bg-white/55 border-black/10' : 'bg-black/20 border-white/10'}`;
 
   // Suppress the shell's scale/translate entry animation until it has rendered
@@ -12034,6 +12062,17 @@ Provide only the answer, nothing else.`;
               <div className="relative no-drag flex flex-wrap items-center justify-center gap-1.5 px-4 pt-3 pb-1">
                 {/* The free trial's countdown, for as long as one is running. */}
                 {trial.chip && <TrialChip minutesLeft={trial.chip.minutesLeft} tone={trial.chip.tone} />}
+                {autoAnswerChip && (
+                  <div
+                    className={`${statusPillBaseClass} ${getStatusToneClass(autoAnswerChip.tone)}`}
+                    title={autoAnswerChip.title}
+                    data-testid="auto-answer-status"
+                    data-state={autoAnswerUiState}
+                  >
+                    <span className={`h-1.5 w-1.5 rounded-full bg-current ${autoAnswerChip.busy ? 'animate-pulse' : ''}`} />
+                    <span>{autoAnswerChip.label}</span>
+                  </div>
+                )}
                 {/* Muted in the meeting app: Natively hears silence on the mic until you unmute there. */}
                 {meetingMute.muted && (
                   <div

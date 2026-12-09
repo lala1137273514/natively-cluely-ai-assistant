@@ -416,7 +416,7 @@ interface ElectronAPI {
       | 'qwen'
       | 'nvidia_nim'
       | 'natively'
-      | 'local-whisper' | 'apple-speech',
+      | 'local-whisper' | 'apple-speech' | 'gemini' | 'funasr' | 'funasr-rt',
   ) => Promise<{ success: boolean; error?: string }>;
   getAppleSpeechLocales: () => Promise<{ available: boolean; supported: string[]; installed: string[]; reserved: string[]; maxReserved: number }>;
   installAppleSpeechLocale: (locale: string) => Promise<{ ok: boolean; error?: string }>;
@@ -571,6 +571,11 @@ interface ElectronAPI {
       /** A local model is slower than speech: not a state change. */
       behind?: true;
     }) => void,
+  ) => () => void;
+
+  // Auto Answer decision lifecycle (local engine; enums only, no transcript).
+  onAutoAnswerStateChanged: (
+    callback: (data: { state: 'idle' | 'pending' | 'judging' | 'generating' | 'ready' | 'skipped' | 'error' }) => void,
   ) => () => void;
 
   // Intelligence Mode IPC
@@ -2136,7 +2141,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       | 'qwen'
       | 'nvidia_nim'
       | 'natively'
-      | 'local-whisper' | 'apple-speech',
+      | 'local-whisper' | 'apple-speech' | 'gemini' | 'funasr' | 'funasr-rt',
   ) => ipcRenderer.invoke('set-stt-provider', provider),
   getSttProvider: () => ipcRenderer.invoke('get-stt-provider'),
   getAppleSpeechLocales: () => ipcRenderer.invoke('apple-speech:get-locales'),
@@ -2406,6 +2411,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('stt-status', subscription);
     return () => {
       ipcRenderer.removeListener('stt-status', subscription);
+    };
+  },
+
+  onAutoAnswerStateChanged: (callback: (data: { state: 'idle' | 'pending' | 'judging' | 'generating' | 'ready' | 'skipped' | 'error' }) => void) => {
+    const subscription = (_: any, data: any) => callback(data);
+    ipcRenderer.on('auto-answer-state', subscription);
+    return () => {
+      ipcRenderer.removeListener('auto-answer-state', subscription);
     };
   },
 
@@ -3906,8 +3919,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   modesSetActive: (id: string | null) => ipcRenderer.invoke('modes:set-active', id),
   modesGetReferenceFiles: (modeId: string) =>
     ipcRenderer.invoke('modes:get-reference-files', modeId),
-  modesUploadReferenceFile: (modeId: string) =>
-    ipcRenderer.invoke('modes:upload-reference-file', modeId),
+  modesUploadReferenceFile: (modeId: string, filePath?: string) =>
+    ipcRenderer.invoke('modes:upload-reference-file', modeId, filePath),
   modesDeleteReferenceFile: (id: string) => ipcRenderer.invoke('modes:delete-reference-file', id),
   modesGetReferenceFileStatus: (modeId: string) =>
     ipcRenderer.invoke('modes:get-reference-file-status', modeId),

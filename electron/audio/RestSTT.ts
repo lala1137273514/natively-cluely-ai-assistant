@@ -21,13 +21,16 @@ import { isValidSttRegion } from '../utils/curlUtils';
 import { currentWhisperGlossaryPrompt, isGlossaryEcho } from './sttContextTerms';
 import { ELEVENLABS_BATCH_MODEL } from './sttModelCatalog';
 
-export type RestSttProvider = 'groq' | 'openai' | 'elevenlabs' | 'azure' | 'ibmwatson';
+export type RestSttProvider = 'groq' | 'openai' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'gemini' | 'funasr';
 
 interface RestSttProviderConfig {
     endpoint: string;
     model: string;
     authHeader: Record<string, string>;
-    uploadType: 'multipart' | 'binary';
+    /** `gemini-inline` is Gemini's batch path: the WAV goes base64-encoded
+     *  inside a generateContent JSON body, not as a multipart file or a raw
+     *  binary body, so it cannot reuse either of the other two modes. */
+    uploadType: 'multipart' | 'binary' | 'gemini-inline' | 'dashscope-json';
     extraFormFields?: Record<string, string>;
     /** Extract transcript text from the API response */
     extractTranscript: (data: any) => string;
@@ -120,6 +123,69 @@ const PROVIDER_CONFIGS: Record<RestSttProvider, ProviderConfigFactory> = {
             },
         };
     },
+    // Gemini (Google AI Studio / generativelanguage) batch transcription. The
+    // SAME Gemini key that answers questions transcribes audio — there is no
+    // separate ASR key and no Google Cloud project behind it, which is why this
+    // is not the `google` provider (that one is Cloud Speech over gRPC with a
+    // service-account JSON, and refuses AI Studio keys outright).
+    // `gemini-3.5-transcribe` is Google's dedicated transcription model; the
+    // live sibling (gemini-3.5-transcribe-live) is BidiGenerateContent-only and
+    // needs a streaming client, so the batch model is what RestSTT drives.
+    gemini: (apiKey, _region, languageKey) => {
+        const entry = (languageKey && languageKey !== 'auto') ? RECOGNITION_LANGUAGES[languageKey] : undefined;
+        const langHint = entry?.bcp47 || entry?.iso639;
+        return {
+            endpoint: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-transcribe:generateContent',
+            model: 'gemini-3.5-transcribe',
+            // Header auth, not ?key=: the key would otherwise land in URL logs
+            // and in the transcript-debug payload capture.
+            authHeader: { 'x-goog-api-key': apiKey },
+            uploadType: 'gemini-inline',
+            ...(langHint ? { extraFormFields: { languageHint: langHint } } : {}),
+            extractTranscript: (data: any) => {
+                try {
+                    const parts = data?.candidates?.[0]?.content?.parts;
+                    if (!Array.isArray(parts)) return '';
+                    return parts
+                        .map((p: any) => (typeof p?.text === 'string' ? p.text : ''))
+                        .join('')
+                        .trim();
+                } catch {
+                    return '';
+                }
+            },
+        };
+    },
+    // Alibaba Cloud FunASR (fun-asr-flash) over DashScope's multimodal
+    // generation endpoint. This is the ONLY ASR model the Beijing DashScope
+    // key that was tested here is entitled to — qwen3-asr-flash-realtime
+    // connects and then answers Model.AccessDenied, and every qwen-audio /
+    // omni realtime model answers the same. Measured on 15.4 s of Mandarin:
+    // 1268 ms round trip, full-width punctuation, no word spaces, exact text.
+    // It is batch (a whole clip per request), so it is the accuracy pick for
+    // Chinese, not the latency pick — GeminiLiveSTT stays the realtime default.
+    funasr: (apiKey) => ({
+        endpoint: 'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation',
+        model: 'fun-asr-flash-2026-06-15',
+        authHeader: { Authorization: `Bearer ${apiKey}` },
+        uploadType: 'dashscope-json',
+        extractTranscript: (data: any) => {
+            try {
+                // The gateway nests the payload once more than the docs show:
+                // output.output.sentence{...}. Accept both shapes.
+                const out = data?.output?.output ?? data?.output;
+                const sentence = out?.sentence;
+                if (!sentence) return '';
+                const list = Array.isArray(sentence) ? sentence : [sentence];
+                return list
+                    .map((s: any) => (typeof s?.text === 'string' ? s.text : ''))
+                    .join('')
+                    .trim();
+            } catch {
+                return '';
+            }
+        },
+    }),
 };
 
 // Minimum buffer size before sending (avoid sending tiny fragments)
@@ -639,8 +705,22 @@ export class RestSTT extends EventEmitter {
                 });
             }
         } catch (err) {
-            console.error(`[RestSTT] Upload error:`, err);
-            const response = (err as { response?: { status?: number; headers?: Record<string, unknown> } })?.response;
+            const response = (err as { response?: { status?: number; headers?: Record<string, unknown>; data?: any } })?.response;
+            const providerCode = String(response?.data?.code || response?.data?.error?.code || '');
+            // FunASR uses a 400 for a clip with no words. That is an empty
+            // transcript, not a provider failure — and definitely not something
+            // to flood the log (and the retry path) with.
+            if (this.provider === 'funasr' && providerCode === 'ASR_RESPONSE_HAVE_NO_WORDS') {
+                this.lastUploadAt = previousUploadAt;
+                return;
+            }
+            // Never log the raw Axios error: it contains config.data (the audio)
+            // and config.headers.Authorization (the user's key).
+            console.error(`[RestSTT] Upload error (${this.provider}):`, {
+                status: response?.status,
+                code: providerCode || undefined,
+                message: String(response?.data?.message || response?.data?.error?.message || (err as Error)?.message || err).slice(0, 240),
+            });
             const verdict = restAccountVerdict(err);
             if (verdict) {
                 // No credits (OpenAI says so with a 429 insufficient_quota, which
@@ -701,7 +781,85 @@ export class RestSTT extends EventEmitter {
         if (this.config.uploadType === 'binary') {
             return this.uploadBinary(wavBuffer);
         }
+        if (this.config.uploadType === 'gemini-inline') {
+            return this.uploadGeminiInline(wavBuffer);
+        }
+        if (this.config.uploadType === 'dashscope-json') {
+            return this.uploadDashscopeJson(wavBuffer);
+        }
         return this.uploadMultipart(wavBuffer);
+    }
+
+    /**
+     * Upload as a DashScope multimodal-generation body (FunASR).
+     *
+     * The audio travels as a `data:audio/wav;base64,` URI inside
+     * input.messages[].content[].audio, and `parameters.format` is mandatory —
+     * without it the server answers UNSUPPORTED_FORMAT "format is empty" rather
+     * than transcribing.
+     */
+    private async uploadDashscopeJson(wavBuffer: Buffer): Promise<string> {
+        const body = {
+            model: this.config.model,
+            input: {
+                messages: [{
+                    role: 'user',
+                    content: [{ audio: `data:audio/wav;base64,${wavBuffer.toString('base64')}` }],
+                }],
+            },
+            parameters: { format: 'wav' },
+        };
+
+        const response = await axios.post(this.config.endpoint, body, {
+            headers: {
+                ...this.config.authHeader,
+                'Content-Type': 'application/json',
+            },
+            timeout: 60000,
+        });
+
+        return this.config.extractTranscript(response.data);
+    }
+
+    /**
+     * Upload via a generateContent JSON body with the audio inline (Gemini).
+     *
+     * Gemini has no /audio/transcriptions endpoint for AI Studio keys, so the
+     * WAV rides inside the prompt as `inline_data`. Base64 costs ~33% more wire
+     * bytes than the multipart uploads — at the ~3-6 s chunk sizes this class
+     * uses that is a few hundred KB, well inside the request limits.
+     */
+    private async uploadGeminiInline(wavBuffer: Buffer): Promise<string> {
+        const langHint = this.config.extraFormFields?.languageHint;
+        const instruction = langHint
+            ? `Transcribe this audio verbatim in the language actually spoken (BCP-47 hint: ${langHint}). `
+              + 'Output only the transcript text, with no preamble, quotes, speaker labels or translation.'
+            : 'Transcribe this audio verbatim. '
+              + 'Output only the transcript text, with no preamble, quotes, speaker labels or translation.';
+
+        const body = {
+            contents: [{
+                parts: [
+                    { text: instruction },
+                    { inline_data: { mime_type: 'audio/wav', data: wavBuffer.toString('base64') } },
+                ],
+            }],
+            // Transcription wants determinism, not creativity.
+            generationConfig: { temperature: 0 },
+        };
+
+        const response = await axios.post(this.config.endpoint, body, {
+            headers: {
+                ...this.config.authHeader,
+                'Content-Type': 'application/json',
+            },
+            // Larger than the 30 s the other uploads use: a Gemini transcription
+            // call carries the whole clip through the model, not a Whisper-style
+            // encoder pass, and a 10 s chunk can take noticeably longer.
+            timeout: 60000,
+        });
+
+        return this.config.extractTranscript(response.data);
     }
 
     /**

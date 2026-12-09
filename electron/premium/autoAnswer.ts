@@ -59,7 +59,13 @@ export interface AutoAnswerTelemetryEvent {
 /** The judge's request: built and read only by premium code. */
 export type AutoAnswerJudgeRequest = object;
 
+export type AutoAnswerUiState = 'idle' | 'pending' | 'judging' | 'generating' | 'ready' | 'skipped' | 'error';
+
 export interface AutoAnswerEngineHost {
+    /** Optional renderer status bridge. The source-available engine reports its
+     *  decision lifecycle here so the overlay can show whether to wait or take
+     *  over manually. Premium engines may ignore it. */
+    autoAnswerState?(state: AutoAnswerUiState): void;
     isEnabled(): boolean;
     isMeetingActive(): boolean;
     meetingGeneration(): number;
@@ -301,7 +307,23 @@ export function loadAutoAnswerPremium(load?: () => unknown): AutoAnswerPremium {
         const m = (load ? load() : require('../../premium/electron/autoAnswer')) as { autoAnswerPremium?: AutoAnswerPremium } | null;
         if (m?.autoAnswerPremium?.available) mod = m.autoAnswerPremium;
     } catch {
-        console.log('[AutoAnswer] premium module not available: Auto Answer is off in this build.');
+        // No private premium submodule in this checkout. Fall back to the
+        // source-available engine in ./localAutoAnswer, which implements the
+        // same contract on top of the user's configured LLM instead of the paid
+        // on-device decision model. Only the PRODUCTION require path falls
+        // back: an injected `load` that throws (the boundary tests) still
+        // degrades to the inert stand-in, preserving that contract.
+        if (!load) {
+            try {
+                const local = require('./localAutoAnswer') as { autoAnswerPremium?: AutoAnswerPremium } | null;
+                if (local?.autoAnswerPremium?.available) {
+                    mod = local.autoAnswerPremium;
+                    console.log('[AutoAnswer] using the source-available local engine (LLM judge).');
+                }
+            } catch {
+                console.log('[AutoAnswer] premium module not available: Auto Answer is off in this build.');
+            }
+        }
     }
     if (!load) loaded = mod;
     return mod;

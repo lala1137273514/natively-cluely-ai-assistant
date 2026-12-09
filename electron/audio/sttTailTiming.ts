@@ -17,7 +17,7 @@ export interface SttTailTiming {
 export const STREAMING_TAIL: SttTailTiming = { idleMs: 1_500, timeoutMs: 12_000 };
 
 export function sttTailTimingFor(providerId: string, opts: { openAiCustomEndpoint?: boolean } = {}): SttTailTiming {
-    if (providerId === 'groq' || providerId === 'azure' || providerId === 'ibmwatson' || (providerId === 'openai' && opts.openAiCustomEndpoint)) {
+    if (providerId === 'groq' || providerId === 'azure' || providerId === 'ibmwatson' || providerId === 'funasr' || (providerId === 'openai' && opts.openAiCustomEndpoint)) {
         return { idleMs: 8_000, timeoutMs: 45_000 };
     }
     if (providerId === 'local-whisper') return { idleMs: 30_000, timeoutMs: 120_000 };

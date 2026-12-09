@@ -532,6 +532,8 @@ const STT_KEY_URLS: Record<string, string> = {
     ibmwatson: 'https://cloud.ibm.com/catalog/services/speech-to-text',
     soniox: 'https://console.soniox.com/api-keys',
     qwen: 'https://bailian.console.aliyun.com/cn-beijing/',
+    funasr: 'https://bailian.console.aliyun.com/cn-beijing/model/settings/api-key',
+    'funasr-rt': 'https://bailian.console.aliyun.com/cn-beijing/model/settings/api-key',
     nvidia_nim: 'https://build.nvidia.com/explore/speech',
 };
 
@@ -994,7 +996,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
     // Active STT provider — declared here (not with the rest of the STT
     // settings below) because the local-model language-capability effect and
     // memo that follow depend on it.
-    const [sttProvider, setSttProvider] = useState<'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'qwen' | 'nvidia_nim' | 'natively' | 'local-whisper' | 'apple-speech'>('none');
+    const [sttProvider, setSttProvider] = useState<'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'qwen' | 'nvidia_nim' | 'natively' | 'local-whisper' | 'apple-speech' | 'gemini' | 'funasr' | 'funasr-rt'>('none');
 
     // Declared here for the same reason sttProvider is: the NVIDIA
     // language-capability memo below reads it, and which languages that model
@@ -1811,7 +1813,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
         return () => unsubscribe();
     }, []); // mount-once: isOpen is checked inside the callback
 
-    const handleSttProviderChange = async (provider: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'qwen' | 'nvidia_nim' | 'natively' | 'local-whisper' | 'apple-speech') => {
+    const handleSttProviderChange = async (provider: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'qwen' | 'nvidia_nim' | 'natively' | 'local-whisper' | 'apple-speech' | 'gemini' | 'funasr' | 'funasr-rt') => {
         setSttProvider(provider);
         setIsSttDropdownOpen(false);
         setSttTestStatus('idle');
@@ -1876,7 +1878,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
         }
     };
 
-    const handleSttKeySubmit = async (provider: 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'qwen' | 'nvidia_nim', key: string) => {
+    const handleSttKeySubmit = async (provider: 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'qwen' | 'nvidia_nim' | 'funasr' | 'funasr-rt', key: string) => {
         if (!key.trim()) return;
         // Reject masked values returned by getStoredCredentials ("sk-...XXXX").
         // These are never valid API keys and every provider rejects them.
@@ -1931,7 +1933,8 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
             } else if (provider === 'soniox') {
                 // @ts-ignore
                 saveResult = await window.electronAPI?.setSonioxApiKey?.(key.trim());
-            } else if (provider === 'qwen') {
+            } else if (provider === 'qwen' || provider === 'funasr' || provider === 'funasr-rt') {
+                // FunASR runs on the same DashScope account as Qwen ASR: one key.
                 saveResult = await window.electronAPI?.setQwenAsrApiKey?.(key.trim());
             } else {
                 // @ts-ignore
@@ -1970,7 +1973,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
         }
     };
 
-    const handleRemoveSttKey = async (provider: 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'qwen') => {
+    const handleRemoveSttKey = async (provider: 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'qwen' | 'funasr' | 'funasr-rt') => {
         if (!(await askConfirm({ title: `Are you sure you want to remove the ${provider === 'ibmwatson' ? 'IBM Watson' : provider.charAt(0).toUpperCase() + provider.slice(1)} API key?` }))) return;
 
         try {
@@ -2004,7 +2007,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                 await window.electronAPI?.setSonioxApiKey?.('');
                 setSttSonioxKey('');
                 setHasStoredSonioxKey(false);
-            } else if (provider === 'qwen') {
+            } else if (provider === 'qwen' || provider === 'funasr' || provider === 'funasr-rt') {
                 await window.electronAPI?.setQwenAsrApiKey?.('');
                 setSttQwenAsrKey('');
                 setHasStoredQwenAsrKey(false);
@@ -2032,12 +2035,14 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
     };
 
     const handleTestSttConnection = async () => {
-        if (sttProvider === 'none' || sttProvider === 'google' || sttProvider === 'natively' || sttProvider === 'local-whisper' || sttProvider === 'apple-speech') return;
+        if (sttProvider === 'none' || sttProvider === 'google' || sttProvider === 'natively' || sttProvider === 'local-whisper' || sttProvider === 'apple-speech' || sttProvider === 'gemini') return;
         const keyMap: Record<string, string> = {
             groq: sttGroqKey, openai: sttOpenaiKey, deepgram: sttDeepgramKey,
             elevenlabs: sttElevenLabsKey, azure: sttAzureKey, ibmwatson: sttIbmKey,
             soniox: sttSonioxKey,
             qwen: sttQwenAsrKey,
+            funasr: sttQwenAsrKey,
+            'funasr-rt': sttQwenAsrKey,
         };
         const keyToTest = keyMap[sttProvider]?.trim() || '';
 
@@ -3779,6 +3784,11 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                                Apple's because the model runs on this machine. */
                                                             ...(isMac ? [{ id: 'apple-speech', label: 'Apple Speech', badge: null, desc: t('On-device · macOS 26+'), color: 'green', icon: <BrandMark provider="apple" />, neutralTile: true }] : []),
                                                             { id: 'google', label: 'Google Cloud', badge: googleServiceAccountPath ? 'Saved' : null, desc: t('gRPC streaming via Service Account'), color: 'blue', icon: <BrandMark provider="google" />, neutralTile: true },
+                                                            /* Gemini transcription rides on the AI Providers key: no key of
+                                                               its own, which is why it is gated out of the speech-key card
+                                                               below. gemini-3.5-transcribe is Google's dedicated ASR model
+                                                               on generativelanguage, not Cloud Speech. */
+                                                            { id: 'gemini', label: 'Gemini Transcribe', badge: null, desc: t('gemini-3.5-transcribe-live · real-time, uses your Gemini AI key'), color: 'blue', icon: <BrandMark provider="google" />, neutralTile: true },
                                                             { id: 'groq', label: 'Groq Whisper', badge: hasStoredSttGroqKey ? 'Saved' : null, desc: t('Ultra-fast REST transcription'), color: 'orange', icon: <BrandMark provider="groq" />, neutralTile: true },
                                                             { id: 'nvidia_nim', label: 'Nvidia Nim', badge: hasStoredNvidiaNimKey ? 'Saved' : null, desc: t('Low-latency Nemotron / Parakeet streaming ASR'), color: 'green', icon: <BrandMark provider="nvidia_nim" />, neutralTile: true },
                                                             { id: 'openai', label: 'OpenAI Whisper', badge: hasStoredSttOpenaiKey ? 'Saved' : null, desc: t('OpenAI-compatible Whisper API'), color: 'green', icon: <BrandMark provider="openai" />, neutralTile: true },
@@ -3791,6 +3801,16 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                                both themes — it is a brand colour pair, not a themed surface. */
                                                             { id: 'soniox', label: 'Soniox', badge: hasStoredSonioxKey ? 'Saved' : null, desc: t('60+ languages, multilingual, domain context'), color: 'cyan', icon: <BrandMonogram name="Soniox" />, tileClassName: 'bg-black text-white' },
                                                             { id: 'qwen', label: 'Qwen ASR', badge: hasStoredQwenAsrKey ? 'Saved' : null, desc: t('Real-time transcription via Alibaba Cloud (Beijing)'), color: 'blue', icon: <BrandMonogram name="Qwen" />, tileClassName: 'bg-indigo-600 text-white' },
+                                                            /* FunASR is Alibaba's batch ASR model, not a realtime one. It
+                                                               shares the DashScope key with the Qwen ASR row above; it is
+                                                               listed separately because on Mandarin it measured cleaner than
+                                                               anything else here (full-width punctuation, no word spaces). */
+                                                            { id: 'funasr', label: 'Alibaba FunASR', badge: hasStoredQwenAsrKey ? 'Saved' : null, desc: t('fun-asr-flash-2026-06-15 · batch transcription'), color: 'indigo', icon: <BrandMonogram name="Fun" />, tileClassName: 'bg-orange-600 text-white' },
+                                                            /* The STREAMING FunASR model. Same DashScope key, but it needs the
+                                                               fun-asr-realtime entitlement on the account — without it the
+                                                               server answers Model.AccessDenied and the card's Test Connection
+                                                               shows exactly that. */
+                                                            { id: 'funasr-rt', label: 'FunASR Realtime', badge: hasStoredQwenAsrKey ? 'Saved' : null, desc: t('fun-asr-realtime · streaming, ~0.3s'), color: 'orange', icon: <BrandMonogram name="Fun" />, tileClassName: 'bg-orange-600 text-white' },
                                                             /* Label only — the `local-whisper` id stays as-is. It is the persisted
                                                                sttProvider value and is matched across the main process, IPC and
                                                                CredentialsManager, so renaming it would strand every existing user
@@ -3857,8 +3877,8 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                 exactly like a model key does in AI Providers. Keyed on the
                                                 provider: every key-backed provider shares this card, so
                                                 without a key it would never remount — and never swap. */}
-                                            {sttProvider !== 'google' && sttProvider !== 'local-whisper' && sttProvider !== 'apple-speech' && sttProvider !== 'natively' && sttProvider !== 'none' && (() => {
-                                                const providerName = sttProvider === 'nvidia_nim' ? 'Nvidia Nim' : sttProvider === 'groq' ? 'Groq' : sttProvider === 'openai' ? 'OpenAI STT' : sttProvider === 'elevenlabs' ? 'ElevenLabs' : sttProvider === 'azure' ? 'Azure' : sttProvider === 'ibmwatson' ? 'IBM Watson' : sttProvider === 'soniox' ? 'Soniox' : sttProvider === 'qwen' ? 'Qwen ASR' : 'Deepgram';
+                                            {sttProvider !== 'google' && sttProvider !== 'local-whisper' && sttProvider !== 'apple-speech' && sttProvider !== 'natively' && sttProvider !== 'none' && sttProvider !== 'gemini' && (() => {
+                                                const providerName = sttProvider === 'nvidia_nim' ? 'Nvidia Nim' : sttProvider === 'groq' ? 'Groq' : sttProvider === 'openai' ? 'OpenAI STT' : sttProvider === 'elevenlabs' ? 'ElevenLabs' : sttProvider === 'azure' ? 'Azure' : sttProvider === 'ibmwatson' ? 'IBM Watson' : sttProvider === 'soniox' ? 'Soniox' : sttProvider === 'qwen' ? 'Qwen ASR' : sttProvider === 'funasr' ? 'Alibaba FunASR' : sttProvider === 'funasr-rt' ? 'Alibaba FunASR Realtime' : 'Deepgram';
                                                 const keyValue = sttProvider === 'nvidia_nim' ? sttNvidiaNimKey
                                                     : sttProvider === 'groq' ? sttGroqKey
                                                     : sttProvider === 'openai' ? sttOpenaiKey
@@ -3867,6 +3887,8 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                     : sttProvider === 'ibmwatson' ? sttIbmKey
                                                     : sttProvider === 'soniox' ? sttSonioxKey
                                                     : sttProvider === 'qwen' ? sttQwenAsrKey
+                                                    : sttProvider === 'funasr' ? sttQwenAsrKey
+                                                    : sttProvider === 'funasr-rt' ? sttQwenAsrKey
                                                     : sttDeepgramKey;
                                                 const hasStoredKey = sttProvider === 'nvidia_nim' ? hasStoredNvidiaNimKey
                                                     : sttProvider === 'groq' ? hasStoredSttGroqKey
@@ -3876,6 +3898,8 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                     : sttProvider === 'ibmwatson' ? hasStoredIbmWatsonKey
                                                     : sttProvider === 'soniox' ? hasStoredSonioxKey
                                                     : sttProvider === 'qwen' ? hasStoredQwenAsrKey
+                                                    : sttProvider === 'funasr' ? hasStoredQwenAsrKey
+                                                    : sttProvider === 'funasr-rt' ? hasStoredQwenAsrKey
                                                     : hasStoredDeepgramKey;
                                                 // handleRemoveSttKey has no NVIDIA branch (the key is shared
                                                 // with AI Providers), so the card never offered one.
@@ -3937,7 +3961,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                                             else if (sttProvider === 'azure') setSttAzureKey(e.target.value);
                                                                             else if (sttProvider === 'ibmwatson') setSttIbmKey(e.target.value);
                                                                             else if (sttProvider === 'soniox') setSttSonioxKey(e.target.value);
-                                                                            else if (sttProvider === 'qwen') setSttQwenAsrKey(e.target.value);
+                                                                            else if (sttProvider === 'qwen' || sttProvider === 'funasr' || sttProvider === 'funasr-rt') setSttQwenAsrKey(e.target.value);
                                                                             else setSttDeepgramKey(e.target.value);
                                                                         }}
                                                                         autoComplete="off"
@@ -3961,6 +3985,8 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                                                                     ? (hasStoredSonioxKey ? '••••••••••••' : t('Enter Soniox API key'))
                                                                                                     : sttProvider === 'qwen'
                                                                                                         ? (hasStoredQwenAsrKey ? '••••••••••••' : t('Enter Qwen ASR API key'))
+                                                                                                        : sttProvider === 'funasr' || sttProvider === 'funasr-rt'
+                                                                                                            ? (hasStoredQwenAsrKey ? '••••••••••••' : t('Enter DashScope API key'))
                                                                                                     : (hasStoredDeepgramKey ? '••••••••••••' : t('Enter Deepgram API key'))
                                                                         }
                                                                         className="aip-input"

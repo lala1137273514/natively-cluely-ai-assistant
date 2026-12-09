@@ -713,8 +713,26 @@ Two independent axes govern this turn and neither erases the other. The MODE set
 </voice_contract>`;
 }
 
-// ==========================================
-// Final check (the hard laws, restated at the recency position)
+/**
+ * Evidence-first interview answers. Adapted from the Claim-verification ideas in
+ * the public ASu-skills interview skill: an answer should prove the claim being
+ * probed, not merely use the right vocabulary. Applies only to live candidate
+ * answers, never to typed-chat layout or non-answer actions.
+ */
+function interviewAnswerContractBlock(mode: PromptSystemV2Mode, action: PromptSystemV2Action, surface?: PromptSurfaceV2): string {
+    if ((mode !== 'general' && mode !== 'looking-for-work') || action !== 'answer' || surface === 'chat') return '';
+    return `<interview_answer_contract>
+For an interview answer, identify the CLAIM the interviewer is probing, then answer with the strongest available proof rather than generic wording. Choose only the relevant lenses below; do not turn the answer into a checklist.
+
+- Ownership: state your personal scope, action and decision. A team result is not automatically your personal result.
+- Technical: explain the mechanism in the project (input → processing → output), why it was chosen, and one tradeoff. A textbook definition alone is weak.
+- Architecture: name the components, data flow and boundary, plus a failure or scaling limit when useful.
+- Metric / result: preserve baseline, period, denominator and measurement source when present; distinguish your contribution from the team's outcome.
+
+Lead with the direct answer. Use one concrete grounded example or mechanism instead of three abstract claims. Add a tradeoff or lesson only when it makes the answer stronger. If no personal evidence exists, answer as your approach or judgment, never an invented story. Stop when the question is answered.
+</interview_answer_contract>`;
+}
+
 // ==========================================
 
 /**
@@ -1062,7 +1080,8 @@ export function buildSystemPromptV2(input: BuildSystemPromptV2Input): string {
         action === 'custom_button' ? customButtonActionBlock(input.customButton) : actionBlock(action, surface),
         silenceGateBlock(action),
         voiceContractBlock(mode, action, surface),
-    ];
+        interviewAnswerContractBlock(mode, action, surface),
+    ].filter((part) => part.length > 0);
 
     const coding = codingContractBlock({ ...input, mode, action }, tier);
     if (coding) parts.push(coding);

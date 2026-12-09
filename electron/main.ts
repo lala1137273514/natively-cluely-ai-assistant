@@ -1372,6 +1372,8 @@ import { OpenAIStreamingSTT } from "./audio/OpenAIStreamingSTT"
 import { NativelyProSTT } from "./audio/NativelyProSTT"
 import { NvidiaNimStreamingSTT } from "./audio/NvidiaNimStreamingSTT"
 import { AppleSpeechSTT } from "./audio/AppleSpeechSTT"
+import { GeminiLiveSTT } from "./audio/GeminiLiveSTT"
+import { FunAsrRealtimeSTT } from "./audio/FunAsrRealtimeSTT"
 import { punctuationSourceFor } from "./llm/punctuationProvenance"
 import { configureVisionCapabilityStore } from "./llm/visionCapabilityStore"
 import { ThemeManager } from "./ThemeManager"
@@ -1381,7 +1383,7 @@ import { isSpokenSavedLine } from "./intelligence/savedTranscriptOrigin"
 import { buildSummaryTextForSearch } from "./rag/summaryTextForSearch"
 
 /** Unified type for all STT providers with optional extended capabilities */
-type STTProvider = (GoogleSTT | RestSTT | DeepgramStreamingSTT | SonioxStreamingSTT | QwenRealtimeSTT | ElevenLabsStreamingSTT | OpenAIStreamingSTT | NativelyProSTT | NvidiaNimStreamingSTT | AppleSpeechSTT) & {
+type STTProvider = (GoogleSTT | RestSTT | DeepgramStreamingSTT | SonioxStreamingSTT | QwenRealtimeSTT | ElevenLabsStreamingSTT | OpenAIStreamingSTT | NativelyProSTT | NvidiaNimStreamingSTT | AppleSpeechSTT | GeminiLiveSTT | FunAsrRealtimeSTT) & {
   /** Local models return whether a trailing final is now in flight; cloud providers return void. */
   finalize?: () => void | boolean;
   setAudioChannelCount?: (count: number) => void;
@@ -3977,6 +3979,14 @@ export class AppState {
   }
 
   private readonly simpleAutoAnswer = loadAutoAnswerPremium().createEngine({
+    // Decision lifecycle for the overlay's Auto Answer status chip. Carries no
+    // transcript or question text — only the small UI state enum.
+    autoAnswerState: (state) => {
+      try {
+        const overlay = this.getWindowHelper().getOverlayWindow();
+        if (overlay && !overlay.isDestroyed()) overlay.webContents.send('auto-answer-state', { state });
+      } catch { /* a closing overlay must never break the engine */ }
+    },
     // Pro, trial, or a free user who shares training data (autoAnswerAccess.ts).
     // Checked per decision, so a licence that lapses or consent that is
     // withdrawn mid-meeting stops the next answer, not just the next toggle.
@@ -4516,7 +4526,7 @@ export class AppState {
         console.warn(`[Main] No NVIDIA NIM API key for ${speaker}; transcription is off until one is saved`);
         stt = new MissingKeySTT(sttProvider) as unknown as STTProvider;
       }
-    } else if (sttProvider === 'groq' || sttProvider === 'azure' || sttProvider === 'ibmwatson') {
+    } else if (sttProvider === 'groq' || sttProvider === 'azure' || sttProvider === 'ibmwatson' || sttProvider === 'funasr') {
       let apiKey: string | undefined;
       let region: string | undefined;
       let modelOverride: string | undefined;
@@ -4530,6 +4540,10 @@ export class AppState {
       } else if (sttProvider === 'ibmwatson') {
         apiKey = CredentialsManager.getInstance().getIbmWatsonApiKey();
         region = CredentialsManager.getInstance().getIbmWatsonRegion();
+      } else if (sttProvider === 'funasr') {
+        // Alibaba Cloud FunASR: batch, and the accuracy pick for Mandarin.
+        // Same DashScope account/key as the Qwen ASR row.
+        apiKey = CredentialsManager.getInstance().getQwenAsrApiKey();
       }
 
       if (apiKey) {
@@ -4542,6 +4556,31 @@ export class AppState {
         stt = rest;
       } else {
         console.warn(`[Main] No API key for ${sttProvider} STT; transcription is off until one is saved`);
+        stt = new MissingKeySTT(sttProvider) as unknown as STTProvider;
+      }
+    } else if (sttProvider === 'gemini') {
+      // One key, two jobs: the same Gemini API key that answers also
+      // transcribes, over ONE long-lived Live-API socket per speaker
+      // (gemini-3.5-transcribe-live). This used to ride the batch REST path
+      // (3-6 s slices), which read as "slow and always reconnecting" in a real
+      // meeting; the socket streams tokens while the person is still talking.
+      const apiKey = CredentialsManager.getInstance().getGeminiApiKey();
+      if (apiKey) {
+        console.log(`[Main] Using GeminiLiveSTT for ${speaker}`);
+        stt = new GeminiLiveSTT(apiKey);
+      } else {
+        console.warn(`[Main] No Gemini API key for ${speaker}; transcription is off until one is saved`);
+        stt = new MissingKeySTT(sttProvider) as unknown as STTProvider;
+      }
+    } else if (sttProvider === 'funasr-rt') {
+      // FunASR realtime: one duplex socket, server-side endpointing, ~0.3 s
+      // first word when the account is entitled to `fun-asr-realtime`.
+      const apiKey = CredentialsManager.getInstance().getQwenAsrApiKey();
+      if (apiKey) {
+        console.log(`[Main] Using FunAsrRealtimeSTT for ${speaker}`);
+        stt = new FunAsrRealtimeSTT(apiKey);
+      } else {
+        console.warn(`[Main] No DashScope API key for ${speaker}; FunASR realtime is off until one is saved`);
         stt = new MissingKeySTT(sttProvider) as unknown as STTProvider;
       }
     } else if (sttProvider === 'apple-speech') {

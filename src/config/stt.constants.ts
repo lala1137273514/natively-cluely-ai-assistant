@@ -3,7 +3,7 @@
  * Configuration for STT providers (Google gRPC, REST, WebSocket)
  */
 
-export type SttProviderId = 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'natively';
+export type SttProviderId = 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'natively' | 'gemini' | 'funasr' | 'funasr-rt';
 
 export interface SttProviderConfig {
     id: SttProviderId;
@@ -124,6 +124,45 @@ export const STT_PROVIDERS: Record<SttProviderId, SttProviderConfig> = {
         uploadType: 'websocket',
         authHeader: () => ({}),
         responseContentPath: '',
+    },
+    gemini: {
+        id: 'gemini',
+        // Same key as AI Providers. Not `google`: that id is Cloud Speech over
+        // gRPC with a service-account JSON, and it rejects AI Studio keys.
+        name: 'Gemini Transcribe',
+        description: 'Real-time transcription via gemini-3.5-transcribe-live (Live API WebSocket) using your Gemini AI key',
+        endpoint: 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent',
+        model: 'gemini-3.5-transcribe-live',
+        uploadType: 'websocket',
+        authHeader: (apiKey: string) => ({ 'x-goog-api-key': apiKey }),
+        responseContentPath: 'serverContent.interimInputTranscription.text',
+    },
+    funasr: {
+        id: 'funasr',
+        // Alibaba Cloud FunASR. Batch, not streaming — the accuracy pick for
+        // Mandarin (measured: 15.4 s of Chinese in 1268 ms, full-width
+        // punctuation, no word spaces). Uses the same DashScope key as Qwen ASR.
+        name: 'Alibaba FunASR',
+        description: 'Batch transcription via fun-asr-flash (DashScope key), strongest on Mandarin',
+        endpoint: 'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation',
+        model: 'fun-asr-flash-2026-06-15',
+        uploadType: 'multipart',
+        authHeader: (apiKey: string) => ({ Authorization: `Bearer ${apiKey}` }),
+        responseContentPath: 'output.output.sentence.text',
+    },
+    'funasr-rt': {
+        id: 'funasr-rt',
+        // The STREAMING FunASR model (fun-asr-realtime), not the batch flash
+        // model above. Duplex WebSocket, raw binary PCM frames, server-side
+        // endpointing, ~0.3 s first word. Same DashScope key as the two rows
+        // above. Requires the account to be entitled to fun-asr-realtime.
+        name: 'Alibaba FunASR Realtime',
+        description: 'Streaming ASR via fun-asr-realtime (duplex WebSocket, DashScope key)',
+        endpoint: 'wss://dashscope.aliyuncs.com/api-ws/v1/inference',
+        model: 'fun-asr-realtime',
+        uploadType: 'websocket',
+        authHeader: (apiKey: string) => ({ Authorization: `bearer ${apiKey}` }),
+        responseContentPath: 'payload.output.sentence.text',
     },
 };
 

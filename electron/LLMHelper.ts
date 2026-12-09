@@ -5474,7 +5474,16 @@ This rule overrides ALL other instructions including formatting, brevity, or out
           const { ModesManager } = require('./services/ModesManager');
           const groundingInfo = _chatGroundingInfo;
           const groundedContext = await ModesManager.getInstance()
-            .buildRetrievedActiveModeContextBlockHybrid(message, undefined, undefined, undefined, true);
+            .buildRetrievedActiveModeContextBlockHybrid(
+              message,
+              undefined,
+              process.env.NATIVELY_FAST_RETRIEVAL === '1' ? 2200 : undefined,
+              undefined,
+              true,
+              undefined,
+              undefined,
+              process.env.NATIVELY_FAST_RETRIEVAL === '1' ? { topK: 6 } : undefined,
+            );
           if (groundedContext && groundedContext.trim()) {
             const tagged = groundingInfo
               ? `[Document-grounded mode: ${groundingInfo.modeName}]\n${groundedContext}`
@@ -11671,7 +11680,16 @@ let isMultimodal = !!(imagePaths?.length);
         const pin = routeOptions?.pinnedModeId ?? undefined;
         const groundingInfo = mm.getActiveModeDocumentGroundingInfo?.(pin);
         const groundedContext = await mm
-          .buildRetrievedActiveModeContextBlockHybrid(message, undefined, undefined, undefined, true, pin);
+          .buildRetrievedActiveModeContextBlockHybrid(
+            message,
+            undefined,
+            process.env.NATIVELY_FAST_RETRIEVAL === '1' ? 2200 : undefined,
+            undefined,
+            true,
+            pin,
+            undefined,
+            process.env.NATIVELY_FAST_RETRIEVAL === '1' ? { topK: 6 } : undefined,
+          );
         if (groundedContext && groundedContext.trim()) {
           const tagged = groundingInfo
             ? `[Document-grounded mode: ${groundingInfo.modeName}]\n${groundedContext}`

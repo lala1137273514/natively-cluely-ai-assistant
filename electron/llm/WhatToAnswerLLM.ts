@@ -627,9 +627,16 @@ The user triggered this action with a coding problem on screen and NO new questi
                             // retriever auto-upgrades to DOC_GROUNDED_TOKEN_BUDGET
                             // (3600). Explicit 1800 would bypass the != null guard.
                             const retrievalQuery = retrievalQueryDecision.query;
+                            // Optional local latency profile. Defaults stay byte-identical;
+                            // NATIVELY_FAST_RETRIEVAL=1 trims only the doc-grounded fan-out.
+                            const fastGrounded = forceDocumentGrounding && process.env.NATIVELY_FAST_RETRIEVAL === '1';
+                            const groundedBudget = fastGrounded ? 2200 : undefined;
+                            const groundedOptions: any = fastGrounded
+                                ? { ...(retrievalOptions ?? {}), topK: Math.min((retrievalOptions as any)?.topK ?? 6, 6) }
+                                : retrievalOptions;
                             const { value, timedOut } = await raceWithBudget(
                                 modesManager.buildRetrievedActiveModeContextBlockHybrid(
-                                    retrievalQuery, cleanedTranscript, forceDocumentGrounding ? undefined : 1800, answerPlan?.answerType, true, requestSnapshot?.modeUniqueId, allowRerank, retrievalOptions,
+                                    retrievalQuery, cleanedTranscript, forceDocumentGrounding ? groundedBudget : 1800, answerPlan?.answerType, true, requestSnapshot?.modeUniqueId, allowRerank, groundedOptions,
                                 ),
                                 forceDocumentGrounding ? HYBRID_RETRIEVAL_BUDGET_DOC_GROUNDED_MS : HYBRID_RETRIEVAL_BUDGET_MS,
                                 '',
