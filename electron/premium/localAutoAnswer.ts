@@ -54,31 +54,27 @@ interface JudgeReq {
 export function buildJudgePrompt(req: AutoAnswerJudgeRequest): string {
     const r = (req ?? {}) as JudgeReq;
     const history = (r.turns ?? [])
-        .slice(-8)
+        // Three turns, not eight (2026-12-10): every turn is prompt tokens on the
+        // judge's critical path (measured 1.1–2.0 s median at 1.6 KB), and the
+        // decision only needs the line plus enough context to spot a follow-up.
+        .slice(-3)
         .map((t) => `${(t.role || t.speaker || 'other')}: ${(t.text ?? '').trim()}`)
         .filter((s) => s.length > 2)
         .join('\n');
     return [
-        'You are deciding whether an AI interview copilot should SPEAK an answer right now.',
-        'The "interviewer" lines are the other person; the "user" is the person we help.',
-        'Return ONLY a compact JSON object, no prose, with this exact shape:',
-        '{"answer":boolean,"confidence":number,"answerability":number,"dialogueAct":string}',
+        'Decide whether an AI interview copilot should answer right now.',
+        '"interviewer" is the other person; "user" is who we help.',
+        'Return ONLY JSON: {"answer":boolean,"confidence":number,"answerability":number,"dialogueAct":string}',
         '',
-        'Rules for "answer":',
-        '- true ONLY if the latest interviewer line is a COMPLETE, genuine question or a direct request that the user should respond to out loud.',
-        '- false for small talk, acknowledgements, statements, topic labels, sentence fragments, the user\'s own words, or anything already answered.',
-        '- A statement that merely mentions a topic is NOT a question, even when it contains words like "how", "what", "怎么" or "什么".',
-        '- For Chinese, a trailing 吗/呢/嘛/吧 alone does not make a sentence a question. "优先级的思路嘛。" is a fragment, not a question.',
-        '- When the line is ambiguous or incomplete, choose false and use a low confidence. Do not guess.',
-        '- "confidence": 0..1 that this is a complete question directed at the user.',
-        '- "answerability": 0..1 that a short spoken answer is useful right now.',
-        '- "dialogueAct": "question" | "follow_up" | "request" | "other".',
+        'answer=true only for a COMPLETE question or a direct request the user must answer aloud.',
+        'answer=false for small talk, acknowledgements, statements, topic labels, fragments, or anything already answered.',
+        'A statement mentioning how/what/怎么/什么 is not a question. 吗/呢/嘛/吧 alone does not make one ("优先级的思路嘛。" is a fragment).',
+        'Ambiguous or incomplete: false, low confidence. Do not guess.',
+        'dialogueAct: question|follow_up|request|other.',
         '',
-        history ? `Recent conversation:\n${history}` : 'No prior context.',
-        '',
-        `Latest interviewer line: "${(r.question ?? '').trim()}"`,
-        '',
-        'JSON now:',
+        history ? `Recent:\n${history}` : 'No prior context.',
+        `Latest: "${(r.question ?? '').trim()}"`,
+        'JSON:',
     ].join('\n');
 }
 
@@ -118,6 +114,37 @@ const DISPATCH_COOLDOWN_MS = 5_000;
 const REPEAT_BLOCK_MS = 30_000;
 const MAX_PENDING_AGE_MS = 12_000;
 const TRACE = process.env.NATIVELY_AUTO_ANSWER_TRACE !== '0';
+
+/**
+ * Verdict cache (2026-12-10). The audio pipeline re-sends the same final
+ * transcript on some paths (a re-emit after a provider reconnect, the same line
+ * arriving from both the rolling window and the durable store), and every
+ * re-send used to buy the same 1–2 s judge call again. Keyed on the normalised
+ * question text, short TTL, bounded: a verdict is about THIS line, not about
+ * the meeting, so a repeat is genuinely free to reuse.
+ */
+const VERDICT_TTL_MS = 10 * 60 * 1000;
+const VERDICT_CACHE_MAX = 200;
+const verdictCache = new Map<string, { verdict: Verdict; at: number }>();
+
+function cacheKey(question: string): string {
+    return question.replace(/\s+/g, '').toLowerCase().slice(0, 400);
+}
+
+function cachedVerdict(question: string): Verdict | null {
+    const hit = verdictCache.get(cacheKey(question));
+    if (!hit) return null;
+    if (Date.now() - hit.at > VERDICT_TTL_MS) { verdictCache.delete(cacheKey(question)); return null; }
+    return hit.verdict;
+}
+
+function storeVerdict(question: string, verdict: Verdict): void {
+    if (verdictCache.size >= VERDICT_CACHE_MAX) {
+        const oldest = verdictCache.keys().next().value;
+        if (oldest !== undefined) verdictCache.delete(oldest);
+    }
+    verdictCache.set(cacheKey(question), { verdict, at: Date.now() });
+}
 
 // ─── The engine ───────────────────────────────────────────────────────────────
 class LocalAutoAnswerEngine implements AutoAnswerEngine {
@@ -267,11 +294,31 @@ class LocalAutoAnswerEngine implements AutoAnswerEngine {
         try {
             let verdict: Verdict = { answer: true, confidence: 0.7, answerability: 0.7, dialogueAct: 'question' };
             if (needsJudge) {
-                const req: JudgeReq = { question, turns: (this.host.recentTurns?.() ?? []) as JudgeReq['turns'] };
-                const raw = this.host.judgeCandidate ? await this.host.judgeCandidate(req) : null;
-                this.trace('judge_raw', question, String(raw ?? 'null').slice(0, 220));
-                if (seq !== this.seq) { this.trace('drop_stale_judge', question); this.idleIfNoCandidate(); return; }
-                verdict = parseVerdict(raw);
+                // A verdict already paid for is free to reuse: a re-emitted final
+                // used to buy the same 1–2 s call again.
+                const cached = cachedVerdict(question);
+                if (cached) {
+                    this.trace('judge_cached', question, JSON.stringify(cached));
+                    verdict = cached;
+                } else {
+                    const req: JudgeReq = { question, turns: (this.host.recentTurns?.() ?? []) as JudgeReq['turns'] };
+                    // Fast path first (TypeSafe Jev, ~250 ms). It returns null when
+                    // unconfigured, over its own timeout, or malformed, and the
+                    // LLM judge below then runs exactly as before.
+                    const fast = this.host.judgeCandidateFast
+                        ? await this.host.judgeCandidateFast(req).catch(() => null)
+                        : null;
+                    if (fast) {
+                        this.trace('judge_fast', question, String(fast).slice(0, 220));
+                        verdict = parseVerdict(fast);
+                    } else {
+                        const raw = this.host.judgeCandidate ? await this.host.judgeCandidate(req) : null;
+                        this.trace('judge_raw', question, String(raw ?? 'null').slice(0, 220));
+                        verdict = parseVerdict(raw);
+                    }
+                    if (seq !== this.seq) { this.trace('drop_stale_judge', question); this.idleIfNoCandidate(); return; }
+                    storeVerdict(question, verdict);
+                }
                 if (!verdict.answer || verdict.confidence < CONFIDENCE_MIN) {
                     this.trace('judge_reject', question, JSON.stringify(verdict));
                     this.clearPending();

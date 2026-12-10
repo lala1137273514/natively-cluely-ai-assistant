@@ -4031,6 +4031,37 @@ export class AppState {
       // before; shadow (the dev default) keeps the judge authoritative and only records the
       // decider beside it.
       judgeCandidate: async (req, signal) => await this.autoAnswerDecider().judgeCandidate(req, signal),
+      // Diagnostics for the fast path: the judge silently falls back to Gemini
+      // when the key is missing, which reads in the logs as "Jev never decides".
+      ...(() => {
+        try {
+          const jev = require('./premium/jevJudge') as typeof import('./premium/jevJudge');
+          console.log(`[AutoAnswer] jev judge: ${jev.jevIsConfigured() ? 'enabled (~250ms)' : 'DISABLED (no NATIVELY_TYPESAFE_API_KEY or NATIVELY_JEV_JUDGE=off)'}`);
+        } catch { /* diagnostics only */ }
+        return {};
+      })(),
+      // Fast first opinion: TypeSafe Jev classifies the line in ~250 ms where the
+      // LLM judge takes 1.1–2.4 s (measured 2026-12-10, 8/8 on our judge cases).
+      // null means "no verdict", so the judge above still decides.
+      judgeCandidateFast: async (req, signal) => {
+        try {
+          if ((process.env.NATIVELY_JEV_JUDGE || '').toLowerCase() === 'off') return null;
+          const jev = require('./premium/jevJudge') as typeof import('./premium/jevJudge');
+          const fastReq = req as unknown as import('./premium/jevJudge').JevJudgeRequest;
+          const v = await jev.judgeWithJev({ question: fastReq.question, turns: fastReq.turns }, { signal });
+          if (!v) return null;
+          console.log(`[AutoAnswer] jev ${v.answer ? 'YES' : 'NO'} p=${v.answerability.toFixed(2)} act=${v.dialogueAct}`);
+          return JSON.stringify({
+            answer: v.answer,
+            confidence: v.confidence,
+            answerability: v.answerability,
+            dialogueAct: v.dialogueAct,
+          });
+        } catch (e) {
+          console.warn('[AutoAnswer] jev judge failed:', (e as Error)?.message);
+          return null;
+        }
+      },
     }),
     modeName: () => {
       try {
@@ -4902,7 +4933,15 @@ export class AppState {
         return;
       }
 
-      console.error(`[Main] STT (${speaker}) Error:`, err);
+      // Never log the raw error object: an Axios error carries config.data
+      // (the audio payload) and config.headers.Authorization (the user's STT
+      // key), so the previous `, err` printed the API key and a base64 WAV into
+      // the console and the log files. Log the classified message instead.
+      const errStatus = (err as { response?: { status?: number; data?: { code?: string } } })?.response;
+      console.error(
+        `[Main] STT (${speaker}) Error: ${verdict.errorMessage}`
+        + (errStatus?.status ? ` (HTTP ${errStatus.status}${errStatus.data?.code ? ` ${errStatus.data.code}` : ''})` : ''),
+      );
 
       const errorMessage = verdict.errorMessage;
       const isQuotaError = verdict.kind === 'quota';

@@ -75,6 +75,12 @@ export interface AutoAnswerEngineHost {
     dispatch(question: AutoAnswerQuestion, options: { reuseSpeculative: boolean }): void | Promise<unknown>;
     cancelAutomaticAnswer?(reason: 'user_barge_in'): boolean;
     judgeCandidate?(req: AutoAnswerJudgeRequest, signal?: AbortSignal): Promise<string | null>;
+    /**
+     * A faster second opinion (2026-12-10): TypeSafe's Jev classifies the line in
+     * ~250 ms against the LLM judge's 1.1–2.4 s. Optional, and returning null
+     * must mean "no verdict" so the caller falls back to `judgeCandidate`.
+     */
+    judgeCandidateFast?(req: AutoAnswerJudgeRequest, signal?: AbortSignal): Promise<string | null>;
     noteCandidate?(questionId: string, candidateGeneration: number): void;
     speculativeSnapshot?(): { questionId: string | null; text: string | null };
     prefetchAnswer?(questionId: string, text: string): void;

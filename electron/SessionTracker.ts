@@ -985,7 +985,17 @@ export class SessionTracker {
     }
 
     /**
-     * Get the last interviewer turn
+     * Get the last interviewer turn.
+     *
+     * FALLBACK (2026-12-10): `contextItems` is what `clearSessionContext()` empties
+     * on a mid-meeting mode switch, but that method deliberately KEEPS the
+     * transcript (persistedTranscript) — its own comment says so. Reading only
+     * `contextItems` therefore made a switched meeting look like it had never
+     * heard anything: `getLastInterviewerTurn()` returned null, What-to-Answer
+     * composed an EMPTY question (traced as `queryLength: 0`), Context-OS then
+     * resolved the owner as unknown and forbade the transcript, and the user got
+     * "I don't have enough context" while the interviewer's words were plainly
+     * still on screen. Read the transcript when the volatile window is empty.
      */
     getLastInterviewerTurn(): string | null {
         for (let i = this.contextItems.length - 1; i >= 0; i--) {
@@ -993,8 +1003,22 @@ export class SessionTracker {
                 return this.contextItems[i].text;
             }
         }
+        // Mode switch cleared the window, not the meeting: fall back to the
+        // durable transcript, bounded so an answer is never driven by words
+        // spoken long ago.
+        const cutoff = Date.now() - SessionTracker.LAST_TURN_FALLBACK_MS;
+        for (let i = this.persistedTranscript.length - 1; i >= 0; i--) {
+            const seg = this.persistedTranscript[i];
+            if (!seg || seg.timestamp < cutoff) break;
+            if (this.mapSpeakerToRole(seg.speaker) === 'interviewer' && seg.text && seg.text.trim()) {
+                return seg.text;
+            }
+        }
         return null;
     }
+
+    /** How far back the empty-window fallback may look for the last interviewer line. */
+    private static readonly LAST_TURN_FALLBACK_MS = 10 * 60 * 1000;
 
     /**
      * Get full session context from accumulated transcript (User + Interviewer + Assistant)

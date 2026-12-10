@@ -6,12 +6,13 @@
 //
 // The user's own buttons (overlayCustomButtons.ts) are drawn with one glyph
 // and their name as typed (never through t()): overlayButtonFace covers both.
-import { BookOpen, HelpCircle, History, Lightbulb, MessageSquare, Mic, Pencil, Quote, RefreshCw, Pin, type LucideIcon } from 'lucide-react';
+import { BookOpen, CornerDownRight, HelpCircle, History, Lightbulb, MessageSquare, Mic, Pencil, Quote, RefreshCw, Pin, type LucideIcon } from 'lucide-react';
 import { isBuiltinOverlayButtonId, type BuiltinOverlayButtonId, type OverlayButtonId } from '../../lib/overlayButtonOrder';
 import type { OverlayCustomButton } from '../../lib/overlayCustomButtons';
 
 export const OVERLAY_BUTTONS: Record<BuiltinOverlayButtonId, { Icon: LucideIcon; label: string }> = {
     what_to_answer: { Icon: Pencil, label: 'What to answer?' },
+    continue_answer: { Icon: CornerDownRight, label: 'Continue answer' },
     clarify: { Icon: MessageSquare, label: 'Clarify' },
     recap: { Icon: RefreshCw, label: 'Recap' },
     follow_up: { Icon: HelpCircle, label: 'Follow Up Question' },

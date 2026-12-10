@@ -87,10 +87,47 @@ export const ipv4OnlyLookup = (hostname: string, options: any, callback?: any): 
  *                                    keepalive timer, which can be minutes)
  */
 export function streamingStttWsOptions(extra?: Record<string, unknown>): Record<string, unknown> {
+    // A machine behind an HTTP proxy cannot reach Google/Azure/Deepgram
+    // directly, and `ws` does not read the operating system's proxy settings the
+    // way Chromium does. Without this, every streaming STT provider (Gemini
+    // Live, Deepgram, Soniox, ElevenLabs, OpenAI Realtime) sat on a silent
+    // handshake until `handshakeTimeout`, which reads in the app as "3.5 live
+    // doesn't work" while plain HTTPS calls succeed.
+    //
+    // Only when the user configured the standard variables: no proxy configured
+    // keeps the previous direct path byte-for-byte (lookup + family below).
+    const agent = proxyAgent();
+    if (agent) {
+        return {
+            agent,
+            handshakeTimeout: 15_000,
+            ...(extra || {}),
+        };
+    }
     return {
         lookup: ipv4OnlyLookup,
         family: 4,
         handshakeTimeout: 15_000,
         ...(extra || {}),
     };
+}
+
+let cachedProxyAgent: unknown | undefined;
+let proxyAgentResolved = false;
+
+/** An HTTP-CONNECT agent for HTTPS_PROXY/HTTP_PROXY, or undefined when unset. */
+function proxyAgent(): unknown | undefined {
+    if (proxyAgentResolved) return cachedProxyAgent;
+    proxyAgentResolved = true;
+    const raw = process.env.HTTPS_PROXY || process.env.https_proxy
+        || process.env.HTTP_PROXY || process.env.http_proxy;
+    if (!raw) return (cachedProxyAgent = undefined);
+    try {
+        const { HttpsProxyAgent } = require('https-proxy-agent') as typeof import('https-proxy-agent');
+        cachedProxyAgent = new HttpsProxyAgent(raw);
+        console.log('[dnsHelpers] streaming STT will use the configured proxy');
+    } catch {
+        cachedProxyAgent = undefined;
+    }
+    return cachedProxyAgent;
 }

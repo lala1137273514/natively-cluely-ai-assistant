@@ -2091,6 +2091,12 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
   }, [answerPanelPinned]);
 
   const [rollingTranscript, setRollingTranscript] = useState(''); // For interviewer rolling text bar
+  // The bar draws the newest three interviewer lines stacked, newest at the
+  // bottom, plus ONE line of the user's own microphone (owner, 2026-12-10).
+  // `rollingTranscript` stays the single merged string every non-visual
+  // consumer already reads; these two are display-only.
+  const [rollingLines, setRollingLines] = useState<string[]>([]);
+  const [micLine, setMicLine] = useState('');
   const [isInterviewerSpeaking, setIsInterviewerSpeaking] = useState(false); // Track if actively speaking
   // Debounce partial STT ticks so answer/solution rows are not drowned in re-renders.
   const rollingPartialDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -5812,6 +5818,8 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
       pendingRollingPartialRef.current = null;
       rollingCommittedRef.current = '';
       setRollingTranscript('');
+      setRollingLines([]);
+      setMicLine('');
       setIsInterviewerSpeaking(false);
       interviewerSpeakingRef.current = false;
       // Reset STT status to 'awaiting-audio' on session reset. The previous
@@ -7152,8 +7160,14 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
     }
     overlayActionInFlightRef.current.add(actionKey);
     lastOverlayActionRef.current = { key: actionKey, atMs: nowMs };
+    // A pressed button is a request to SEE the answer, not to jump to the
+    // newest transcript line (owner, 2026-12-10: every press "pulled the panel
+    // to the bottom, where the transcript is"). Detach auto-follow for this
+    // action so the panel stays where the user is reading and the answer
+    // streams into view instead of the view diving past it.
+    armAutoScrollInterrupt();
     return true;
-  }, []);
+  }, [armAutoScrollInterrupt]);
 
   const endOverlayAction = useCallback((actionKey: string) => {
     overlayActionInFlightRef.current.delete(actionKey);
@@ -7904,6 +7918,12 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
         // Ignore user mic transcripts when not recording
         // Only interviewer (system audio) transcripts should appear in chat
         if (transcript.speaker === 'user') {
+          // The bar still shows ONE line of what the user just said (newest
+          // only), so they can see their own mic is being heard. Chat rows stay
+          // interviewer-only, as before.
+          if (transcript.final && transcript.text && transcript.text.trim()) {
+            setMicLine(transcript.text.trim());
+          }
           return; // Skip user mic input - only relevant when Answer button is active
         }
 
@@ -7927,6 +7947,10 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
         setIsInterviewerSpeaking(false);
         rollingCommittedRef.current = mergeRollingTranscriptFinal(rollingCommittedRef.current, transcript.text);
         setRollingTranscript(rollingCommittedRef.current);
+        if (transcript.text && transcript.text.trim()) {
+          const line = transcript.text.trim();
+          setRollingLines((prev) => [...prev, line].slice(-3));
+        }
 
         setTimeout(() => {
           setIsInterviewerSpeaking(false);
@@ -8439,6 +8463,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
     'follow_up:shorten': 'Shorten',
     'follow_up:rephrase': 'Rephrase',
     'live:catch_me_up': 'What did I miss?',
+    'live:continue_answer': 'Continue answer',
     'live:define': 'Define',
     'live:follow_up_questions': 'Follow-up questions',
     'live:sound_smart': 'Sound smart',
@@ -12762,8 +12787,11 @@ Provide only the answer, nothing else.`;
                   for hard failures. Reconnecting/awaiting-audio status is owned by
                   the top status pill, so the bar no longer mounts for those (which
                   also avoids an empty bar / duplicated status text). */}
-              <ChromeFold show={!!(showTranscript && rollingTranscript)} overlayVisible={isExpanded} requestHeightMotion={requestChromeHeightMotion} testId="fold-transcript">
+              <ChromeFold show={!!(showTranscript && (rollingLines.length > 0 || rollingTranscript))} overlayVisible={isExpanded} requestHeightMotion={requestChromeHeightMotion} testId="fold-transcript">
                 <RollingTranscript
+                  lines={rollingLines}
+                  partial={pendingRollingPartialRef.current ?? undefined}
+                  micLine={micLine}
                   text={rollingTranscript}
                   isActive={isInterviewerSpeaking}
                   surfaceStyle={appearance.transcriptStyle}
@@ -13213,6 +13241,7 @@ Provide only the answer, nothing else.`;
                   };
                   const onBuiltinChip: Record<Exclude<BuiltinOverlayButtonId, 'answer'>, () => void> = {
                     what_to_answer: () => void handleWhatToSay(),
+                    continue_answer: () => void handleLiveHelper('continue_answer'),
                     clarify: () => void handleClarify(),
                     recap: () => void handleRecap(),
                     follow_up: () => void handleFollowUpQuestions(),

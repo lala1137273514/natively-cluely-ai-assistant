@@ -363,6 +363,17 @@ Sound like a real person. Start with the answer, in one paragraph of plain words
 
 Spoken replies are usually 1 to 3 sentences and 25 to 75 words. Use more only when needed for a grounded story, tradeoff, code, design, notes, or an explicit request. Output only the result.`;
 
+/**
+ * Mode-first core (opt-in via NATIVELY_MODE_FIRST_PROMPT=1).
+ *
+ * CLOUD_CORE already ends its safety sections immediately before <human_voice>,
+ * so this slice preserves identity, prompt-injection resistance, turn/context
+ * policy, truthfulness and confidentiality while dropping ONLY the duplicated
+ * presentation and length defaults. The active mode then owns style entirely.
+ * Stock behavior (flag absent) remains byte-identical.
+ */
+const MODE_FIRST_CORE = CLOUD_CORE.slice(0, CLOUD_CORE.indexOf('<human_voice>')).trim();
+
 // ==========================================
 // Mode contracts
 // ==========================================
@@ -1074,12 +1085,15 @@ export function buildSystemPromptV2(input: BuildSystemPromptV2Input): string {
     const action = ACTIONS[input.action] ? input.action : 'answer';
 
     const surface = resolvePromptSurfaceV2(input);
+    const modeFirst = process.env.NATIVELY_MODE_FIRST_PROMPT === '1';
     const parts = [
-        tier === 'local' ? LOCAL_CORE : CLOUD_CORE,
+        modeFirst ? MODE_FIRST_CORE : (tier === 'local' ? LOCAL_CORE : CLOUD_CORE),
         modeBlock(mode, surface),
         action === 'custom_button' ? customButtonActionBlock(input.customButton) : actionBlock(action, surface),
         silenceGateBlock(action),
-        voiceContractBlock(mode, action, surface),
+        // Mode-first deliberately drops the second, overlapping voice/length
+        // contract. Mode + action + custom instructions now own presentation.
+        ...(modeFirst ? [] : [voiceContractBlock(mode, action, surface)]),
         interviewAnswerContractBlock(mode, action, surface),
     ].filter((part) => part.length > 0);
 

@@ -10402,7 +10402,7 @@ export function initializeIpcHandlers(appState: AppState): void {
   // OVERLAY_CUSTOM_MAX of them.
   const OVERLAY_BUTTON_IDS = new Set([
     'what_to_answer', 'clarify', 'recap', 'follow_up', 'answer',
-    'brainstorm', 'catch_me_up', 'define', 'sound_smart',
+    'brainstorm', 'catch_me_up', 'define', 'sound_smart', 'continue_answer',
   ]);
   const OVERLAY_CUSTOM_ID = /^custom:[a-z0-9-]{1,40}$/;
   const OVERLAY_CUSTOM_MAX = 4;

@@ -24,6 +24,7 @@ import {
  */
 export type BuiltinOverlayButtonId =
     | 'what_to_answer'
+    | 'continue_answer'
     | 'clarify'
     | 'recap'
     | 'follow_up'
@@ -40,12 +41,18 @@ export const OVERLAY_ROW_SIZE = 5;
 
 export const DEFAULT_OVERLAY_BUTTON_ORDER: readonly BuiltinOverlayButtonId[] = [
     'what_to_answer',
+    'continue_answer',
+    // Speak stays in the row: it is the microphone answer, and inserting
+    // Continue answer ahead of it pushed it into the tray (2026-12-10).
+    'answer',
+    // Clarify and Recap were asked off the row (2026-12-10): built-ins cannot be
+    // removed outright (main rejects an order missing any of them), so they sit
+    // in the tray, one press away.
+    'brainstorm',
+    'catch_me_up',
     'clarify',
     'recap',
     'follow_up',
-    'answer',
-    'brainstorm',
-    'catch_me_up',
     'define',
     'sound_smart',
 ];

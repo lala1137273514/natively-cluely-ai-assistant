@@ -23,9 +23,9 @@ import { buildQuickActionTurn, responseLanguageIsPinned, type QuickActionContext
  * (promptSystemV2 ACTIONS: catch_me_up, define, sound_smart); otherwise the
  * short prompts below, written for this feature.
  */
-export type LiveHelperAction = 'catch_me_up' | 'define' | 'sound_smart' | 'follow_up_questions';
+export type LiveHelperAction = 'catch_me_up' | 'define' | 'sound_smart' | 'follow_up_questions' | 'continue_answer';
 
-export const LIVE_HELPER_ACTIONS: readonly LiveHelperAction[] = ['catch_me_up', 'define', 'sound_smart', 'follow_up_questions'];
+export const LIVE_HELPER_ACTIONS: readonly LiveHelperAction[] = ['catch_me_up', 'define', 'sound_smart', 'follow_up_questions', 'continue_answer'];
 
 export function isLiveHelperAction(value: unknown): value is LiveHelperAction {
     return typeof value === 'string' && (LIVE_HELPER_ACTIONS as readonly string[]).includes(value);
@@ -54,6 +54,10 @@ export const LIVE_HELPER_WINDOW_SECONDS: Record<Exclude<LiveHelperAction, 'catch
     define: 120,
     sound_smart: 180,
     follow_up_questions: 240,
+    // Continue reads the whole answer so far, so it takes the widest window the
+    // rolling transcript can give (three minutes) plus the durable fallback in
+    // buildActionContextWithManualFallback.
+    continue_answer: 300,
 };
 
 /** Where each helper's words appear in the overlay: Recap's card or Clarify's line. */
@@ -67,6 +71,7 @@ export const LIVE_HELPER_EMPTY: Record<LiveHelperAction, string> = {
     define: 'There is nothing in the conversation yet to explain.',
     sound_smart: 'There is no conversation yet to build on. Try again once people are talking.',
     follow_up_questions: 'There is no conversation yet to ask about. Try again once people are talking.',
+    continue_answer: 'Nothing has been said yet, so there is nothing to continue from. Answer once first, then continue.',
 };
 
 // Used when the v2 prompt system is off. Natively's own wording.
@@ -82,12 +87,25 @@ If the transcript says what it means, use that. Otherwise give its standard mean
     sound_smart: `You give someone in a live conversation one thing worth saying next.
 Write one short lead line ("You could say:", "Here's a sharper way to say it:"), then one specific, insightful point that builds on the figures, names and terms just said, as a "> " quote in their own voice, ready to say aloud: two to four sentences (it may end with a question). At most one short line after it on how to use it. Nothing else.
 Never generic praise, never a summary of the conversation, and nothing the transcript does not support.`,
+    continue_answer: `You continue a spoken answer the user has already started, in the live interview or meeting.
+Read the transcript. Lines marked [ME] are the USER speaking; [INTERVIEWER] is the other person. Work out what has already been said and what the interviewer actually asked.
+
+Write the NEXT part of the user's answer, in their own first-person voice, ready to say out loud. Rules, in order of importance:
+
+1. CONCLUSION FIRST. Open with the single claim that answers the interviewer's question, in one sentence, before any setup or background.
+2. CONTINUE, DO NOT REPEAT. Assume everything already spoken is heard. Never restate or paraphrase what the user already said, never re-open with an introduction, never greet the interviewer. Only add what has not been said yet.
+3. STAR where it fits. For an experience question, structure the rest as: Situation and Task in one short line, the Action the user personally took (specific mechanism, decision, tradeoff), then the Result with a real figure and its denominator. Separate the user's own work from the team's.
+4. LENGTH: about 300 words (Chinese: roughly 600 characters). Finish the thought; do not pad to reach it. If the remaining answer needs less, stop early.
+5. EVIDENCE DISCIPLINE. Use only facts in the transcript and provided material. Never invent a company, project, date, metric or percentage. If a needed number is missing, say it qualitatively instead of making one up.
+6. NO AI SLOP. No throat-clearing openers ("Great question", "That's a good point"), no "It's important to note", no tricolon rhythm, no em dashes, no rhetorical questions as filler, no "not X but Y" contrast pairs, no closing summary sentence. Concrete nouns and real verbs. Vary sentence length. Speak like a competent person thinking on their feet.
+
+Output the spoken text only: no headings, no labels, no bullet markers, no preamble about what you are doing.`,
 };
 
 /** The system prompt for one helper: v2 when on, the prompts above otherwise. */
 export function liveHelperSystemPrompt(action: LiveHelperAction, promptTier: string | undefined): string {
-    // The v2 prompt system has no action for follow-up questions; its own prompt applies on every tier.
-    if (action === 'follow_up_questions') return LEGACY_PROMPTS[action];
+    // The v2 prompt system has no action for these two; their own prompt applies on every tier.
+    if (action === 'follow_up_questions' || action === 'continue_answer') return LEGACY_PROMPTS[action];
     return resolveV2SystemPrompt({ action, tier: v2TierForPromptTier(promptTier) }) ?? LEGACY_PROMPTS[action];
 }
 
@@ -122,4 +140,5 @@ const LEGACY_TASK_LINE: Record<LiveHelperAction, string> = {
     define: 'Task: explain the most recent unfamiliar term in the transcript above.',
     sound_smart: 'Task: give me one specific point or question I could say next.',
     follow_up_questions: 'Task: give me the four or five most useful follow-up questions I could ask now.',
+    continue_answer: 'Task: continue my answer from exactly where I stopped, about 300 words, conclusion first.',
 };

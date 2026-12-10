@@ -78,18 +78,46 @@ export function stripAssistantTurns(transcriptWindow: string): string {
 }
 
 /**
+ * How much of a fallback transcript may become the retrieval query.
+ *
+ * WHY (measured 2026-12-10 on two live interviews): when no question could be
+ * extracted, the whole user-side transcript became the query — 269 tokens
+ * against a 59-token question — and the embedding of a long mixed passage is
+ * indistinguishable from every other passage about the same person. The mode's
+ * retrieval logged topScore 0.45–0.46 with a margin of 0.008–0.021 between the
+ * best and second chunk and admitted all 102 chunks, i.e. it was picking almost
+ * at random. The newest utterance is what the turn is about; older lines only
+ * blur it.
+ */
+export const TRANSCRIPT_QUERY_MAX_CHARS = 160;
+/** Sentences kept from the tail of the transcript when no question exists. */
+export const TRANSCRIPT_QUERY_MAX_SENTENCES = 2;
+
+/** The last couple of sentences of a transcript, capped — the live subject. */
+export function tailForRetrievalQuery(text: string): string {
+    const trimmed = (text ?? '').trim();
+    if (!trimmed) return '';
+    const sentences = trimmed
+        .split(/(?<=[。！？!?；;\n])/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+    const tail = sentences.slice(-TRANSCRIPT_QUERY_MAX_SENTENCES).join('');
+    return (tail || trimmed).slice(-TRANSCRIPT_QUERY_MAX_CHARS).trim();
+}
+
+/**
  * Derive the mode-reference retrieval query for a turn from user-originated
  * signals only. See the module header for the invariant and its origin.
  */
 export function deriveRetrievalQuery(signals: RetrievalQuerySignals): RetrievalQueryDecision {
     const question = signals.extractedQuestion?.trim();
     if (question) {
-        return { query: question, source: 'question', allowed: true };
+        return { query: question.slice(0, TRANSCRIPT_QUERY_MAX_CHARS), source: 'question', allowed: true };
     }
 
     const userTranscript = signals.transcriptWindow ? stripAssistantTurns(signals.transcriptWindow) : '';
     if (userTranscript) {
-        return { query: userTranscript, source: 'user_transcript', allowed: true };
+        return { query: tailForRetrievalQuery(userTranscript), source: 'user_transcript', allowed: true };
     }
 
     const screenText = signals.capturedScreenText?.trim();

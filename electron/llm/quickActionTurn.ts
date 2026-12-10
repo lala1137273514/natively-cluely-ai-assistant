@@ -25,6 +25,9 @@ import { analyzeUserInstructions, removeGroundingOverrides, userInstructionsOver
 export type QuickAction = 'recap' | 'follow_up_questions' | 'clarify' | 'brainstorm' | 'brainstorm_alternatives'
     // The live helpers (2026-10-15, liveHelpers.ts): What did I miss?, Define, Sound smart.
     | 'catch_me_up' | 'define' | 'sound_smart'
+    // Continue answer (2026-12-10): the user's own spoken answer so far is in the
+    // transcript, marked [ME]; the request asks only for the part not yet said.
+    | 'continue_answer'
     // A button the user made (2026-10-30, customButtons.ts): its contract is
     // in the system prompt, and the request names it (customButtonName).
     | 'custom_button';
@@ -64,6 +67,9 @@ const REQUESTS: Record<QuickAction, string> = {
     // "my own words": like Brainstorm's "in my voice", so it comes back as a
     // line to say and not as advice about what to say.
     sound_smart: 'Give me one specific, insightful point or question I could say next, in my own words, built on what was just said',
+    // "continue from where I stopped": the transcript carries my own lines as
+    // [ME], so the model can see what is already said and must not repeat it.
+    continue_answer: 'Continue the answer I have already started, out loud in my own first person, from exactly where I stopped: the part not yet said, conclusion first, about 300 words',
     // With the button's name when there is one (requestFor).
     custom_button: 'Do what my button asks, as its instructions say',
 };
@@ -72,6 +78,10 @@ const DEFAULT_LENGTH: Partial<Record<QuickAction, { length: string; outside: str
     catch_me_up: { length: 'At most four short lines', outside: '' },
     define: { length: 'Under 50 words', outside: '' },
     sound_smart: { length: 'Under 45 words', outside: '' },
+    // The one helper that is deliberately LONG: it continues an answer, so it
+    // carries roughly 300 words (Chinese: about 600 characters) unless the
+    // user's standing instructions say otherwise.
+    continue_answer: { length: 'About 300 words', outside: '' },
     brainstorm: { length: 'Under 100 words', outside: '' },
     brainstorm_alternatives: { length: 'Under 100 words', outside: ' outside the diagram' },
 };

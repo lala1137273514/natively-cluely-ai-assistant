@@ -72,6 +72,12 @@ export default defineConfig({
                 // the script tag references popup.js, which lives in src/ as
                 // popup.ts and is bundled separately to natively-browser/dist/.
                 '**/natively-browser/**',
+                // Editor/atomic-write scratch directories (`<file>.<pid>.<uuid>.tmpdir/`):
+                // Windows locks the temp file mid-write, and a plain watch throws
+                // EBUSY, which KILLS the dev server (2026-12-10: every renderer
+                // window then loaded an error page and the app looked half-deleted).
+                '**/*.tmpdir/**',
+                '**/.*.tmp',
             ],
         },
     },

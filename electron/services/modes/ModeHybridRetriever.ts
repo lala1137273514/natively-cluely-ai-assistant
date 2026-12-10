@@ -2414,11 +2414,35 @@ export class ModeHybridRetriever {
         const deduped = this.deduplicateChunks(candidates, reranked, forceDocumentGrounding);
         markH4HybridStage('dedupe_complete', { candidateCount: deduped.length });
 
-        // Enforce token budget. For document-grounded modes with MULTIPLE files,
-        // guarantee each file contributes its best chunk so a large dataset can't
-        // starve a small one out of the retrieved set.
-        const guaranteePerFile = forceDocumentGrounding && files.length > 1;
-        const selected = this.enforceTokenBudget(deduped, tokenBudget, reranked, topK, guaranteePerFile, forceDocumentGrounding, perItemOverheadTokens);
+        // RELATIVE RELEVANCE FLOOR (2026-12-10): on a two-file interview mode the
+        // live logs read topScore 0.45–0.46 with a 0.008–0.021 margin, i.e. the
+        // second-best chunk was as "relevant" as the best and every candidate
+        // cleared the gate. Handing four near-ties to the model is what produced
+        // answers that were on-topic but drifted. Keep only chunks within a band
+        // of the best score, never below 2×topK so the packer still has choices.
+        const scoredPool = (() => {
+            if (!deduped.length) return deduped;
+            const REL_DROP = Number(process.env.NATIVELY_RETRIEVAL_RELATIVE_DROP) || 0.10;
+            const best = Math.max(...deduped.map((c) => this.rankScore(c, reranked)));
+            if (!Number.isFinite(best) || best <= 0) return deduped;
+            const floor = best - REL_DROP;
+            const kept = deduped.filter((c) => this.rankScore(c, reranked) >= floor);
+            const minimum = Math.min(deduped.length, Math.max(topK * 2, 2));
+            if (kept.length < minimum) {
+                const sortedPool = [...deduped].sort((a, b) => this.rankScore(b, reranked) - this.rankScore(a, reranked));
+                return sortedPool.slice(0, minimum);
+            }
+            markH4HybridStage('relative_floor', { dropped: deduped.length - kept.length, floor, best });
+            return kept;
+        })();
+
+        // Enforce token budget. With MULTIPLE files, guarantee each file contributes
+        // its best chunks so a large file can't starve a small one out of the
+        // retrieved set. (2026-12-10: this used to require document-grounded mode
+        // as well, so a two-file interview mode could let one file take every
+        // slot. Multi-file is the actual condition the floor exists for.)
+        const guaranteePerFile = files.length > 1;
+        const selected = this.enforceTokenBudget(scoredPool, tokenBudget, reranked, topK, guaranteePerFile, forceDocumentGrounding, perItemOverheadTokens);
         markH4HybridStage('selection_complete', { chunkCount: selected.length });
 
         // Format output with citations

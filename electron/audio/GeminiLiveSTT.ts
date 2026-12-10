@@ -407,7 +407,15 @@ export class GeminiLiveSTT extends EventEmitter {
     private _flushPending(_trigger: string): void {
         const raw = this._pendingText();
         if (!raw) return;
-        const pending = tidyCjkSpacing(raw);
+        let pending = tidyCjkSpacing(raw);
+        // A cut that lands exactly between two Latin words would otherwise glue
+        // them together on the reader's side ("hash" + "map" → "hashmap",
+        // "and" + "then" → "andthen"): the slice starts right after the last
+        // consumed character, so the separating space is trimmed away here.
+        // Put it back only for a Latin/Latin boundary — Chinese needs none.
+        if (/[A-Za-z0-9]$/.test(this.lastFinalText) && /^[A-Za-z0-9]/.test(pending)) {
+            pending = ` ${pending}`;
+        }
         this.consumedNormCount = this.fullNorm.length;
         this.consumedNormText = this.fullNorm;
 
