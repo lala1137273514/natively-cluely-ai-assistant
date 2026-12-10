@@ -78,14 +78,61 @@ export function buildJudgePrompt(req: AutoAnswerJudgeRequest): string {
     ].join('\n');
 }
 
-// ─── Cheap pre-filter: never spend a judge call on a non-question ──────────────
+// ─── Pre-filter: drop only what CANNOT be a question ──────────────────────────
+//
+// History (2026-12-11): this used to be a keyword gate that ran BEFORE the judge —
+// a cost guard from when every judge call was a 1.9 s LLM round-trip. Measured on
+// 80 real interviewer lines, it rejected 62 of them ("第四题，从零到一为安克构思一款
+// 全新的…", "请输出一份简略的产品方案框架。"), so neither the judge nor Jev was ever
+// reached. With Jev at ~250 ms and far better separation than any regex (0.9x on
+// real questions, 0.0x–0.3x on fragments), the gate no longer needs to guess: it
+// only removes content that is structurally incapable of being a question —
+// empty text, pure acknowledgements, and stutters.
 const QUESTION_EN = /[?]|^\s*(what|why|how|when|where|which|who|whom|whose|can you|could you|would you|will you|do you|did you|are you|is it|tell me|explain|describe|walk me|show me|give me|please)\b/i;
-const QUESTION_ZH = /[？]|什么|怎么|为什么|为何|能不能|可不可以|是不是|有没有|多少|哪个|哪些|哪位|请问|请讲|请说|请介绍|解释|说明|谈谈|聊聊|举例|介绍一?下/;
+const QUESTION_ZH = /[？?]|什么|怎么|为什么|为何|能不能|可不可以|是不是|有没有|多少|哪个|哪些|哪位|请问|请讲|请说|请介绍|解释|说明|谈谈|聊聊|举例|介绍一?下|请设计|请输出|请解释|请说明|请你|你会|你打算|你当时|你认为|你觉得|你是怎么|讲讲|说说|讲一下|说一下|第.{1,3}题|假设|如果让你/;
 const SMALL_TALK_RE = /^(?:嗯+|哦+|好|好的|好吧|可以|是的|对|对的|没错|明白|收到|谢谢|谢谢你|ok|okay|yes|yeah|sure|thanks|thank you)[。！!，,\s]*$/i;
+/** Pure filler with no proposition: "嗯，那个…", "就是…", repeated syllables. */
+const FILLER_ONLY_RE = /^[\s，。！？、,.!?…]*$|^(?:[嗯啊哦呃额唉诶哈]+\s*[，。、,.…]?\s*)+$/;
+
+/**
+ * True when the line is worth a judge call at all. Deliberately permissive: the
+ * judge (Jev) is the real decider, and a dropped line is a question the user
+ * never gets answered — far worse than 250 ms spent on a statement.
+ */
 function looksLikeQuestion(text: string): boolean {
     const trimmed = text.trim();
-    if (!trimmed || SMALL_TALK_RE.test(trimmed)) return false;
-    return QUESTION_EN.test(trimmed) || QUESTION_ZH.test(trimmed);
+    if (!trimmed) return false;
+    // Too short to carry a request ("嗯", "好", "OK", "对").
+    const content = trimmed.replace(/[\s，。！？、,.!?…]/g, '');
+    if (content.length < 4) return false;
+    if (SMALL_TALK_RE.test(trimmed)) return false;
+    if (FILLER_ONLY_RE.test(content)) return false;
+    return true;
+}
+
+/** Kept for the fast path and diagnostics: does this line read like a question? */
+export function hasQuestionShape(text: string): boolean {
+    const trimmed = (text ?? '').trim();
+    return !!trimmed && (QUESTION_EN.test(trimmed) || QUESTION_ZH.test(trimmed));
+}
+
+/** How recently the previous final must have arrived for the two to be joined. */
+export const FRAGMENT_JOIN_MS = 3_500;
+/** The most joined text the judge is asked about. */
+export const FRAGMENT_JOIN_MAX_CHARS = 200;
+
+/**
+ * Join two consecutive ASR finals from the same speaker. Chinese needs no
+ * separator; a Latin/Latin boundary gets one space so words do not fuse.
+ */
+export function joinFragment(previous: string, next: string): string {
+    const a = (previous ?? '').trim();
+    const b = (next ?? '').trim();
+    if (!a) return b.slice(0, FRAGMENT_JOIN_MAX_CHARS);
+    if (!b) return a;
+    if (a.includes(b)) return a.slice(0, FRAGMENT_JOIN_MAX_CHARS);
+    const sep = /[A-Za-z0-9]$/.test(a) && /^[A-Za-z0-9]/.test(b) ? ' ' : '';
+    return `${a}${sep}${b}`.slice(0, FRAGMENT_JOIN_MAX_CHARS);
 }
 
 // ─── Verdict parsing (tolerates ```json fences and prose fallbacks) ───────────
@@ -220,11 +267,32 @@ class LocalAutoAnswerEngine implements AutoAnswerEngine {
         if (!segment.final) return; // FINAL only — interim text is too jittery.
         const text = (segment.text ?? '').trim();
         if (!text) return;
+        // Gate BEFORE joining (2026-12-11): a filler that arrives next to a real
+        // question used to be glued onto it ("…用户体验？嗯。") and the joined
+        // string then sailed past the length check and got answered. A line that
+        // cannot be a question must not touch the pending text at all.
+        if (!looksLikeQuestion(text)) {
+            this.trace('skip_not_question', text);
+            return;
+        }
 
         // REPLACE, never append. A new final also supersedes any judge still
         // running for the previous candidate.
-        this.pending = text;
-        this.pendingAt = Number.isFinite(segment.timestamp) ? Number(segment.timestamp) : Date.now();
+        //
+        // EXCEPT consecutive FRAGMENTS (2026-12-11). ASR splits one question into
+        // pieces ("第四题，从零到一为安克构思一款全新的。" then "构思一款全新的AI销售。"),
+        // and judging a piece alone lands in the judge's doubt band, costing a 1.5 s
+        // LLM fallback for a question that was obvious once joined. Two finals from
+        // the same speaker within FRAGMENT_JOIN_MS are therefore joined before the
+        // judge sees them; anything slower, or after a dispatch, still replaces.
+        const nowMs = Number.isFinite(segment.timestamp) ? Number(segment.timestamp) : Date.now();
+        const gapMs = nowMs - this.pendingAt;
+        const canJoin = !!this.pending
+            && gapMs > 0
+            && gapMs <= FRAGMENT_JOIN_MS
+            && this.lastDispatched !== this.pending;
+        this.pending = canJoin ? joinFragment(this.pending, text) : text;
+        this.pendingAt = nowMs;
         this.seq++;
         this.trace('candidate', text);
         this.ui('pending');
@@ -288,6 +356,19 @@ class LocalAutoAnswerEngine implements AutoAnswerEngine {
         // question, so we answer it WITHOUT spending a judge round-trip. Only
         // question-shaped lines with no '?' pay for the LLM confirmation.
         const needsJudge = !/[?？]\s*$/.test(question);
+        // The '?' fast path answers without any judge call. That is deliberate
+        // (a complete question pays no round-trip), but it made "Jev never
+        // judges" look like a broken judge: every interviewer line ending in a
+        // question mark skipped it. Record it so the two are distinguishable in
+        // the logs (2026-12-11).
+        if (!needsJudge) {
+            this.trace('judge_skipped_fastpath', question);
+            try {
+                require('../services/telemetry/TelemetryService').telemetryService.track({
+                    name: 'jev_judge', properties: { outcome: 'fastpath', ms: 0 },
+                });
+            } catch { /* telemetry only */ }
+        }
         const seq = this.seq;
         this.judging = true;
         this.ui(needsJudge ? 'judging' : 'generating');

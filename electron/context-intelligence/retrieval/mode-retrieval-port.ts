@@ -382,7 +382,15 @@ export const PACKED_ITEM_OVERHEAD_TOKENS = 120;
 /** True when the attached pack is read whole on a turn that reads the files (small corpus included). */
 export function isWholePackCorpus(files: ReadonlyArray<{ content?: string | null }>): boolean {
   const t = referenceCorpusTokens(files);
-  return t !== null && t > 0 && t <= WHOLE_PACK_MAX_TOKENS;
+  if (t === null || t <= 0) return false;
+  // A whole-pack read is fastest and loses nothing, but it puts the ENTIRE
+  // corpus in the prompt. Measured 2026-12-11 on a two-file interview mode
+  // (4.7k + 56.9k chars ≈ 20k tokens): every answer carried both documents in
+  // full, which cost 3–6 s of prefill and diluted the question with 95%
+  // unrelated text. The ceiling is therefore overridable, and this profile sets
+  // it below that corpus so the turn goes through ranked chunk retrieval.
+  const cap = Number(process.env.NATIVELY_WHOLE_PACK_MAX_TOKENS) || WHOLE_PACK_MAX_TOKENS;
+  return t <= cap;
 }
 
 export function createModeRetrievalPort(input: ModePortInput): RetrievalPort {
@@ -428,10 +436,17 @@ export function createModeRetrievalPort(input: ModePortInput): RetrievalPort {
       // token budget, and the reranker to score a wider pool — otherwise the
       // widened cap downstream just fills with padding.
       const exhaustive = opts.exhaustive === true;
+      // CHUNK CAP (2026-12-11). Measured on a two-file interview mode: the plan
+      // asked for 20 candidates and 10 were packed as evidence (~12k chars), on
+      // top of a 1.3k mode prompt — prefill that pushed TFFT to 2–4 s and diluted
+      // the question. Six chunks is what the answers actually cited; the rest was
+      // context the model had to read and ignore. Overridable for other corpora.
+      const chunkCap = Number(process.env.NATIVELY_RETRIEVAL_TOP_K) || 0;
+      const plannedTopK = chunkCap > 0 ? Math.min(opts.topK, chunkCap) : opts.topK;
       const res = await input.modesManager.retrieveHybridRaw(input.modeInfo, input.files, {
         // The plan's own budget (multi-file turns) wins over the policy budget the
         // caller constructed this port with, so retriever and packer agree.
-        query, topK: opts.topK, tokenBudget: Math.max(input.tokenBudget, opts.tokenBudget ?? 0) * (exhaustive ? 3 : 1),
+        query, topK: plannedTopK, tokenBudget: Math.max(input.tokenBudget, opts.tokenBudget ?? 0) * (exhaustive ? 3 : 1),
         // Count each item's <evidence> tag the way the packer will (E11, 2026-10-04).
         perItemOverheadTokens: PACKED_ITEM_OVERHEAD_TOKENS,
         ...(exhaustive ? { rerankPoolMultiplier: 2 } : {}),

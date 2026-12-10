@@ -4044,13 +4044,29 @@ export class AppState {
       // LLM judge takes 1.1–2.4 s (measured 2026-12-10, 8/8 on our judge cases).
       // null means "no verdict", so the judge above still decides.
       judgeCandidateFast: async (req, signal) => {
+        const startedAt = Date.now();
         try {
           if ((process.env.NATIVELY_JEV_JUDGE || '').toLowerCase() === 'off') return null;
           const jev = require('./premium/jevJudge') as typeof import('./premium/jevJudge');
           const fastReq = req as unknown as import('./premium/jevJudge').JevJudgeRequest;
           const v = await jev.judgeWithJev({ question: fastReq.question, turns: fastReq.turns }, { signal });
-          if (!v) return null;
+          if (!v) {
+            // Persisted evidence: without this, "Jev never judged" and "Auto Answer
+            // was never reached" look identical in the logs.
+            try {
+              require('./services/telemetry/TelemetryService').telemetryService.track({
+                name: 'jev_judge', properties: { outcome: 'no_verdict', ms: Date.now() - startedAt },
+              });
+            } catch { /* telemetry must never break judging */ }
+            return null;
+          }
           console.log(`[AutoAnswer] jev ${v.answer ? 'YES' : 'NO'} p=${v.answerability.toFixed(2)} act=${v.dialogueAct}`);
+          try {
+            require('./services/telemetry/TelemetryService').telemetryService.track({
+              name: 'jev_judge',
+              properties: { outcome: v.answer ? 'yes' : 'no', p: Number(v.answerability.toFixed(3)), act: v.dialogueAct, ms: Date.now() - startedAt },
+            });
+          } catch { /* telemetry must never break judging */ }
           return JSON.stringify({
             answer: v.answer,
             confidence: v.confidence,
@@ -11893,6 +11909,23 @@ if (process.env.THINKING_MATRIX === '1') {
   } catch (err) {
     console.warn('[Init] STT pre-warm threw (non-fatal):', err);
   }
+
+  // PERF: load the local cross-encoder before the first question needs it.
+  // Measured 2026-12-11: the first document-grounded retrieval of a session paid
+  // for "Loading cross-encoder (Xenova/ms-marco-MiniLM-L-6-v2)…" inside the
+  // user's first turn (TFFT 6.9 s); every later turn did not (2.0 s). This runs
+  // detached and is failure-tolerant: with no model the reranker simply stays
+  // off and retrieval degrades to its lexical/vector path as before.
+  void (async () => {
+    try {
+      const { getLocalReranker } = require('./rag/LocalReranker') as typeof import('./rag/LocalReranker');
+      const startedAt = Date.now();
+      const ok = await getLocalReranker().isAvailable();
+      console.log(`[Main] Reranker pre-warm ${ok ? 'ready' : 'unavailable'} in ${Date.now() - startedAt}ms`);
+    } catch (err) {
+      console.warn('[Main] Reranker pre-warm skipped (non-fatal):', (err as Error)?.message);
+    }
+  })();
 
   // Mic-indicator discipline: at this point in the launch path we MUST NOT
   // have any live MicrophoneCapture instances. microphoneCapture is the

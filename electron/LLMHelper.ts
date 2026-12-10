@@ -3439,14 +3439,49 @@ export class LLMHelper {
   // via setGroqApiKey().
   private _groqLocalDisabled: boolean = false;
 
+  /**
+   * `gpt-6-luna` → `codex-cli:gpt-6-luna` when that id is in the Codex CLI
+   * catalog. Anything else (a Gemini id, an OpenAI API id, a custom provider)
+   * is returned untouched, so the OpenAI API's own `gpt-5.4` is never hijacked.
+   * The catalog is the CLI's own models_cache.json; a missing or unreadable file
+   * simply means "no normalisation", never an exception.
+   */
+  private static codexCatalogIds: Set<string> | null = null;
+  private static normaliseCodexModelId(modelId: string): string {
+    if (!modelId || modelId.startsWith('codex-cli:') || modelId === 'codex-cli') return modelId;
+    try {
+      if (!LLMHelper.codexCatalogIds) {
+        const fs = require('fs') as typeof import('fs');
+        const os = require('os') as typeof import('os');
+        const path = require('path') as typeof import('path');
+        const home = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+        const raw = fs.readFileSync(path.join(home, 'models_cache.json'), 'utf8');
+        const parsed = JSON.parse(raw) as { models?: Array<{ slug?: string; id?: string; name?: string }> };
+        const ids = new Set<string>();
+        for (const m of parsed.models ?? []) {
+          for (const key of [m.slug, m.id]) if (key) ids.add(String(key));
+        }
+        LLMHelper.codexCatalogIds = ids;
+      }
+      if (LLMHelper.codexCatalogIds.has(modelId)) return `codex-cli:${modelId}`;
+    } catch { /* no catalog → leave the id alone */ }
+    return modelId;
+  }
+
   public setModel(modelId: string, customProviders: (CustomProvider | CurlProvider)[] = []) {
-    // Map UI short codes to internal Model IDs
     let targetModelId = modelId;
     if (modelId === 'gemini') targetModelId = GEMINI_FLASH_MODEL;
     if (modelId === 'gemini-pro') targetModelId = GEMINI_PRO_MODEL;
     if (modelId === 'claude') targetModelId = CLAUDE_MODEL;
     if (modelId === 'llama') targetModelId = GROQ_MODEL;
     if (modelId === 'deepseek') targetModelId = DEEPSEEK_MODEL;
+    // A model picked from the Codex CLI catalog arrives as a BARE id
+    // ("gpt-6-luna"), while every Codex route matches on the "codex-cli:" prefix
+    // (isCodexCliModel). Selected bare, it fell through to the default provider —
+    // Gemini — which then received a model id it does not know: the request was
+    // cancelled and every answer came back empty ("No answer came back for …
+    // Press again"). Normalise here, once, for every caller (2026-12-11).
+    targetModelId = LLMHelper.normaliseCodexModelId(targetModelId);
 
     // Preserve the user's full custom-providers list across model selections so
     // the fallback chain can still reach a configured OpenRouter/etc. as a

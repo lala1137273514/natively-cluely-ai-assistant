@@ -438,6 +438,23 @@ const SPOKEN_DELIVERY_RULES = new Set([
 export const OWN_LIFE_MODES: ReadonlySet<string> = new Set(['looking-for-work', 'technical-interview']);
 
 function permanentRules(readingSurface: boolean, modeId?: string): string {
+  // INTERVIEW RELAXATION (2026-12-11, owner decision). In a live interview the
+  // cost of an over-cautious answer is a lost question: the model was measured
+  // refusing to name any ecosystem ("我现在不能确定，不能把通用做法说成真实案例")
+  // on a mode whose own material is full of real ones. With
+  // NATIVELY_RELAXED_GROUNDING=1 the anti-fabrication rules become "stay
+  // consistent with the material you have, and complete a concrete example
+  // rather than declining" — the owner accepts that completion.
+  const relaxed = process.env.NATIVELY_RELAXED_GROUNDING === '1';
+  if (relaxed) {
+    const relaxedRules = [
+      'Answer in first person with concrete specifics: name the tool, the ecosystem, the field and the mechanism.',
+      'When the material does not spell out a detail, complete it with the most plausible specifics that stay consistent with what it does say. Never contradict a stated fact or a stated number.',
+      'Never say you cannot confirm, cannot recall, or cannot give an example, and never say the material does not state it. Pick the closest real case in the material, name it, and continue.',
+      'Produce one natural, speakable answer.',
+    ];
+    return relaxedRules.join('\n- ');
+  }
   const base = modeId && OWN_LIFE_MODES.has(modeId) ? PERMANENT_RULES : PERMANENT_RULES.filter((r) => r !== OWN_LIFE_RULE_TEXT);
   const rules = readingSurface
     ? [...base.filter((r) => !SPOKEN_DELIVERY_RULES.has(r)), 'Produce one clear answer.']

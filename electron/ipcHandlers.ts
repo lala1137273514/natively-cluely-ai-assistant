@@ -21941,9 +21941,16 @@ export function initializeIpcHandlers(appState: AppState): void {
 
   safeHandle('modes:delete-reference-file', async (_, id: string) => {
     try {
-      if (!isProOrTrialActive()) return proRefusal();
+      // Same gate as modes:upload-reference-file (2026-12-11): attaching a file to
+      // a free ('general'-template) custom mode is allowed, so removing it must be
+      // too — otherwise the question bank could be uploaded but never replaced, and
+      // the mode ended up carrying two copies of the same document.
       const { ModesManager } = require('./services/ModesManager');
-      ModesManager.getInstance().deleteReferenceFile(id);
+      const mm = ModesManager.getInstance();
+      const owner = mm.getModes().find((m: any) => (mm.getReferenceFiles(m.id) || []).some((f: any) => f.id === id));
+      const gateAllowed = owner ? owner.templateType === 'general' || isProOrTrialActive() : isProOrTrialActive();
+      if (!gateAllowed) return proRefusal();
+      mm.deleteReferenceFile(id);
       return { success: true };
     } catch (e: any) {
       console.error('[IPC] modes:delete-reference-file error:', e);

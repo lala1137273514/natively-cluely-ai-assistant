@@ -630,9 +630,16 @@ The user triggered this action with a coding problem on screen and NO new questi
                             // Optional local latency profile. Defaults stay byte-identical;
                             // NATIVELY_FAST_RETRIEVAL=1 trims only the doc-grounded fan-out.
                             const fastGrounded = forceDocumentGrounding && process.env.NATIVELY_FAST_RETRIEVAL === '1';
-                            const groundedBudget = fastGrounded ? 2200 : undefined;
+                            // Interview-shaped profile (2026-12-11, second pass): the
+                            // first pass (2200 tokens / 6 chunks) still put 2–4 s of
+                            // prefill in front of every answer, and prefill — not the
+                            // model — is what moved first-token latency with a long
+                            // meeting context. Four chunks at 1,400 tokens keeps the
+                            // one or two passages that actually answer the question and
+                            // drops the tail that only adds prefill.
+                            const groundedBudget = fastGrounded ? 1400 : undefined;
                             const groundedOptions: any = fastGrounded
-                                ? { ...(retrievalOptions ?? {}), topK: Math.min((retrievalOptions as any)?.topK ?? 6, 6) }
+                                ? { ...(retrievalOptions ?? {}), topK: Math.min((retrievalOptions as any)?.topK ?? 4, 4) }
                                 : retrievalOptions;
                             const { value, timedOut } = await raceWithBudget(
                                 modesManager.buildRetrievedActiveModeContextBlockHybrid(
